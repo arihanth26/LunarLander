@@ -67,7 +67,9 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, on_term)
     q.log("worker_start", worker=wid, host=socket.gethostname(), cores=len(cores), gpu=gpu_name)
-    margin_claim = 6 * 60  # stop claiming 6 min before the end
+    # stop claiming well before the end: tasks checkpoint at end - 150 s - 240 s (~6.5 min), so a
+    # smaller margin relaunches them only to checkpoint again immediately
+    margin_claim = 10 * 60
     while True:
         now = time.time()
         minutes_left = (args.end - now) / 60.0

@@ -152,15 +152,15 @@ def w3(c: Ctx) -> dict:
 
 
 def search_task(c: Ctx, target_key: str, env: str, method: str, seed: int, budget: int, wave: int, family: str,
-                refs: list[str], k: int = 4) -> dict:
-    key = f"search/{target_key}/{method}/b{budget}/s{seed}"
+                refs: list[str], k: int = 4, objective: str = "severity") -> dict:
+    key = f"search/{target_key}/{method}/b{budget}/s{seed}" + ("/regret" if objective == "regret" else "")
     deps = [tid(target_key)] + [tid(r) for r in refs]
     return {"id": tid(key), "key": key, "kind": "search", "wave": wave, "family": family, "cpus": 1, "gpu": 0,
             "deps": deps, "est_min": (budget / 1000) * {"lunar": 6, "lunar_cont": 6, "walker": 30}[env] + 5,
             "priority": 3,
             "spec": {"mode": "search", "target": tid(target_key), "env": env, "method": method, "seed": seed,
                      "budget": budget, "k": k, "refs": [tid(r) for r in refs], "confirm_n": 20, "max_confirm": 20,
-                     "key": key}}
+                     "objective": objective, "key": key}}
 
 
 def registry_task(c: Ctx, key: str, env: str, target_key: str, searches: list[str], previous: list[str], cycle: int,
@@ -194,6 +194,15 @@ def w4(c: Ctx, reps: dict) -> None:
                         c.add({"id": tid(key), "key": key, "kind": "eval", "wave": 4, "family": "transfer",
                                "cpus": 1, "gpu": 0, "deps": [tid(rk), reg["id"]], "est_min": 4, "priority": 1,
                                "spec": {"run": tid(rk), "env": "lunar", "suite": f"registry:{reg['id']}", "n": 10}})
+                # Protocol amendment A1 (2026-12-23): the same comparison with a solvability-aware
+                # (regret) objective.  Reported alongside the original, pre-registered analysis.
+                searches_r = []
+                for m in SEARCH_METHODS:
+                    for ss in (0, 1):
+                        t = search_task(c, target, "lunar", m, ss, 1200, 4, f"search2-{algo}", refs, objective="regret")
+                        c.add(t)
+                        searches_r.append(t["key"])
+                c.add(registry_task(c, f"registry/{target}/c0r", "lunar", target, searches_r, [], 0, 4, f"registry2-{algo}"))
 
 
 # ---------------------------------------------------------------- W5 failure-driven retraining

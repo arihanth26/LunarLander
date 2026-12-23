@@ -145,4 +145,17 @@ hyperparameters, so no strategy gets extra tuning.
 
 ## Amendments
 
-(none yet)
+**A1 (2026-12-23 IST): solvability-aware objective for RQ3.**
+- *Observed:* under the pre-registered severity objective, nearly every candidate in the
+  plausible search space fails screening (about 250 per 1,000 simulations for every method,
+  i.e. about all candidates at 4 episodes each). Confirmation then re-tests each search's 20 most
+  severe candidates, which are almost all unsolvable by the reference policies too. The
+  pre-registered metric (confirmed *solvable* failures per 1,000 simulations) therefore
+  penalises methods that optimise severity well; CMA-ES scored zero.
+- *Change:* every RQ3 search is repeated with a regret objective, f(target) − f(reference),
+  where a reference policy flies the same scenarios and seeds. Reference episodes are charged
+  to the same 1,200-simulation budget, so candidates per search are halved. Screening,
+  de-duplication, confirmation on fresh seeds and the solvability check are unchanged.
+- *Reporting:* the original analysis is kept and reported unchanged; the amended analysis is
+  reported next to it whatever its outcome. The failure-driven retraining cycles (RQ4) keep
+  their original searches, so RQ4 results are unaffected.

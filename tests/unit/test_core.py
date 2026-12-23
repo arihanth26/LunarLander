@@ -234,3 +234,20 @@ def test_scenario_partitions_disjoint_streams():
     g = np.random.default_rng(0)
     s = sample_dr("lunar", g)
     assert -11 <= s.gravity <= -8 and 0 <= s.wind <= 10
+
+
+def test_regret_search_counts_reference_sims_and_uses_difference():
+    """Amendment A1: reference episodes are charged to the budget and the objective is
+    f(target) - f(reference) on the same scenarios and seeds."""
+    from lunarpilot.evaluation.policies import RandomPolicy
+    from lunarpilot.failure_search import search as fs
+
+    space = make_env("lunar").action_space
+    plain = fs.Evaluator("lunar", RandomPolicy(space, 0), 1, stream="t")
+    regret = fs.Evaluator("lunar", RandomPolicy(space, 0), 1, stream="t", ref=RandomPolicy(space, 0))
+    fs.run_search("random", plain, 8, fs.dims("lunar"), 0, batch=4)
+    fs.run_search("random", regret, 8, fs.dims("lunar"), 0, batch=4)
+    assert len(plain.trace) == 8 and plain.sims == 8
+    assert len(regret.trace) == 4 and regret.sims == 8  # half the candidates: ref sims counted
+    for c in regret.trace:  # identical policies and seeds -> zero regret
+        assert abs(c["f"]) < 1e-9 and c["f_target"] >= 0 and "ref_success" in c

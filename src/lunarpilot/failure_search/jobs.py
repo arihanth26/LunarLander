@@ -29,14 +29,18 @@ def _search(spec: dict) -> int:
     bounds = {"plausible": LUNAR_PLAUSIBLE if env.startswith("lunar") else WALKER_PLAUSIBLE,
               "stress": LUNAR_STRESS}.get(spec.get("bounds", "plausible"))
     k = int(spec.get("k", 4))
-    ev = fs.Evaluator(env, policy, k, stream=f"search/{spec['target']}/{spec['method']}/{spec['seed']}", bounds=bounds)
+    refs = [load_policy(root / "o" / r)[0] for r in spec.get("refs", []) if (root / "o" / r).exists()]
+    objective = spec.get("objective", "severity")
+    if objective == "regret" and not refs:
+        raise RuntimeError("regret objective needs a reference policy")
+    stream = f"search/{spec['target']}/{spec['method']}/{spec['seed']}" + ("/regret" if objective == "regret" else "")
+    ev = fs.Evaluator(env, policy, k, stream=stream, bounds=bounds, ref=refs[0] if objective == "regret" else None)
     t0 = time.time()
     fs.run_search(spec["method"], ev, int(spec["budget"]), fs.dims(env), int(spec["seed"]))
     search_s = time.time() - t0
     screened = [dict(c, key=f"{spec['target']}/{spec['method']}/{spec['seed']}/{c['i']}") for c in ev.trace
                 if c["success"] <= fs.SCREEN_FAIL_SUCCESS]
     uniq = fs.dedupe(screened, float(spec.get("min_dist", 0.15)))[: int(spec.get("max_confirm", 20))]
-    refs = [load_policy(root / "o" / r)[0] for r in spec.get("refs", []) if (root / "o" / r).exists()]
     t1 = time.time()
     confirmed = fs.confirm(env, policy, uniq, int(spec.get("confirm_n", 20)), refs, int(spec.get("ref_n", 10)))
     confirm_s = time.time() - t1
@@ -48,6 +52,7 @@ def _search(spec: dict) -> int:
     budget = int(spec["budget"])
     res = {
         "target": spec["target"], "method": spec["method"], "seed": spec["seed"], "env": env, "budget_sims": budget,
+        "objective": objective,
         "k": k, "candidates": len(ev.trace), "screen_failures": len(screened), "deduped": len(uniq),
         "confirmed_solvable": len(good), "confirmed_unsolvable": len(impossible),
         "confirmed_per_1000_sims": 1000.0 * len(good) / budget,

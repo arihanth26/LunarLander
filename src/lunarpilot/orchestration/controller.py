@@ -342,6 +342,10 @@ class Controller:
         if self._other_alive():  # another controller is healthy: never run two
             self.q.log("controller_duplicate_exit", jid=self.jid)
             return 0
+        if (self.root / "STOP").exists():  # paused: exit without queueing a standby (no chain)
+            self.q.log("controller_stopped_exit", jid=self.jid)
+            self._beat(exited=True)
+            return 0
         self.q.log("controller_start", jid=self.jid)
         self._ensure_backup()
         finished = False

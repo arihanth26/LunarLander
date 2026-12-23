@@ -254,19 +254,21 @@ def main():
                                                                      {"seed": t["spec"]["seed"]})
     data["curves"] = curves
     # ---------------------------------------------------------------- failure search (RQ3)
-    srch = collections.defaultdict(list)
+    # original pre-registered objective (severity) and amendment A1 (regret) are kept apart
+    srch = {"severity": collections.defaultdict(list), "regret": collections.defaultdict(list)}
     for k, t in tasks.items():
         if k.startswith("search/main/"):
             r = result(t)
             if r and "method" in r:
-                srch[r["method"]].append(r)
-    data["search"] = {m: {"n": len(v), **{f: boot_ci([x.get(f) for x in v if x.get(f) is not None]) for f in
-                         ("confirmed_per_1000_sims", "screen_failures_per_1000_sims", "first_confirmed_sims",
-                          "diversity_mean_pairwise", "n_clusters", "severity_mean_pfail", "confirmed_unsolvable",
-                          "search_seconds")}} for m, v in srch.items()}
+                srch["regret" if k.endswith("/regret") else "severity"][r["method"]].append(r)
+    fields = ("confirmed_per_1000_sims", "screen_failures_per_1000_sims", "first_confirmed_sims",
+              "diversity_mean_pairwise", "n_clusters", "severity_mean_pfail", "confirmed_unsolvable", "search_seconds")
+    for obj, name in (("severity", "search"), ("regret", "search_regret")):
+        data[name] = {m: {"n": len(v), **{f: boot_ci([x.get(f) for x in v if x.get(f) is not None]) for f in fields}}
+                      for m, v in srch[obj].items()}
     regs = []
     for k, t in tasks.items():
-        if k.startswith("registry/main/"):
+        if k.startswith("registry/main/") and not k.endswith("/c0r"):
             p = R / "o" / t["id"] / "registry.json"
             if p.exists():
                 reg = json.loads(p.read_text())

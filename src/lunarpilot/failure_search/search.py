@@ -45,11 +45,19 @@ def objective(env: str, recs: list[dict]) -> dict:
 class Evaluator:
     """Evaluates batches of unit-cube candidates with k episodes each, tracking budget."""
 
-    def __init__(self, env, policy, k, stream, bounds=None):
-        self.env, self.policy, self.k, self.stream, self.bounds = env, policy, k, stream, bounds
+    def __init__(self, env, policy, k, stream, bounds=None, ref=None):
+        """`ref` (optional): a reference policy flown on the same scenarios and seeds.  The
+        objective then becomes a regret, f(target) - f(reference): high only where the target
+        fails AND the reference still copes, i.e. solvable failures (protocol amendment A1).
+        Reference episodes count against the simulation budget."""
+        self.env, self.policy, self.k, self.stream, self.bounds, self.ref = env, policy, k, stream, bounds, ref
         self.sims = 0
         self.trace: list[dict] = []
         self.t0 = time.time()
+
+    @property
+    def sims_per_candidate(self) -> int:
+        return self.k * (2 if self.ref is not None else 1)
 
     def __call__(self, units: list[np.ndarray]) -> list[float]:
         eps = []
@@ -62,10 +70,17 @@ class Evaluator:
         by = {}
         for r in recs:
             by.setdefault(r["group"], []).append(r)
+        by_ref = {}
+        if self.ref is not None:  # same scenarios, same seeds (common random numbers)
+            for r in run_episodes(self.env, self.ref, eps, n_parallel=min(64, len(eps))):
+                by_ref.setdefault(r["group"], []).append(r)
         fs = []
         for i, (u, s) in enumerate(zip(units, scen)):
             o = objective(self.env, by[str(i)])
-            self.sims += self.k
+            if self.ref is not None:
+                o_ref = objective(self.env, by_ref[str(i)])
+                o = {**o, "f_target": o["f"], "ref_success": o_ref["success"], "f": o["f"] - o_ref["f"]}
+            self.sims += self.sims_per_candidate
             self.trace.append({"i": idx0 + i, "sims": self.sims, "t": time.time() - self.t0,
                                "u": [float(x) for x in u], "scenario": s.to_dict(), **o})
             fs.append(o["f"])
@@ -74,7 +89,7 @@ class Evaluator:
 
 def run_search(method: str, ev: Evaluator, budget_sims: int, dim: int, seed: int, batch: int = 8) -> None:
     g = np.random.default_rng(seed)
-    n_cand = budget_sims // ev.k
+    n_cand = budget_sims // ev.sims_per_candidate
     if method == "random":
         while len(ev.trace) < n_cand:
             ev([g.random(dim) for _ in range(min(batch, n_cand - len(ev.trace)))])
