@@ -15,7 +15,6 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-ROOT = "~/r7k2"
 
 
 def remote_host() -> str:
@@ -31,7 +30,21 @@ def remote_host() -> str:
     raise SystemExit("set LP_REMOTE_HOST=user@cluster-login or write it to .remote/host")
 
 
+def remote_root() -> str:
+    """Remote working directory (opaque name), from $LP_REMOTE_ROOT or .remote/root (git-ignored)."""
+    import os
+
+    r = os.environ.get("LP_REMOTE_ROOT")
+    if r:
+        return r
+    p = Path(__file__).resolve().parents[1] / ".remote" / "root"
+    if p.exists():
+        return p.read_text().strip()
+    raise SystemExit("set LP_REMOTE_ROOT or write the remote directory to .remote/root")
+
+
 HOST = remote_host()
+ROOT = remote_root()
 
 
 def ssh(cmd: str, timeout: int = 120) -> str:

@@ -1,6 +1,6 @@
 """Deploy the code to the cluster under opaque file and module names.
 
-    python scripts/deploy_remote.py [--host HOST] [--root ~/r7k2] [--dry-run]
+    python scripts/deploy_remote.py [--host HOST] [--root REMOTE_DIR] [--dry-run]
 
 Locally and on GitHub every file keeps its descriptive name.  On the cluster the
 package, sub-packages and modules are renamed to short random tokens and every
@@ -141,6 +141,19 @@ def build_tar(mapping: dict[str, str]) -> bytes:
     return buf.getvalue()
 
 
+def remote_root() -> str:
+    """Remote working directory (opaque name), from $LP_REMOTE_ROOT or .remote/root (git-ignored)."""
+    import os
+
+    r = os.environ.get("LP_REMOTE_ROOT")
+    if r:
+        return r
+    p = Path(__file__).resolve().parents[1] / ".remote" / "root"
+    if p.exists():
+        return p.read_text().strip()
+    raise SystemExit("set LP_REMOTE_ROOT or write the remote directory to .remote/root")
+
+
 def remote_host() -> str:
     """SSH target for the cluster, read from $LP_REMOTE_HOST or .remote/host (git-ignored)."""
     import os
@@ -157,17 +170,21 @@ def remote_host() -> str:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default=None)
-    ap.add_argument("--root", default="~/r7k2")
+    ap.add_argument("--root", default=None)
     ap.add_argument("--cfg", default=str(REPO / "configs" / "cluster" / "pace_ice.json"))
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     a.host = a.host or remote_host()
+    a.root = a.root or remote_root()
     mapping = build_mapping()
     (LOCAL / "map.json").write_text(json.dumps(mapping, indent=1))
     data = build_tar(mapping)
     verify_imports(data, mapping["lunarpilot"])
     cfg = json.loads(Path(a.cfg).read_text())
     cfg["pkg"] = mapping["lunarpilot"]
+    ov = LOCAL / "cluster_overrides.json"
+    if ov.exists():
+        cfg.update(json.loads(ov.read_text()))
     print(f"package -> {mapping['lunarpilot']}  ({len(mapping)} names mapped, {len(data) // 1024} KiB)")
     if a.dry_run:
         return 0

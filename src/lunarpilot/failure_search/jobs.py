@@ -86,7 +86,8 @@ def _registry(spec: dict) -> int:
         p = json.loads((root / "o" / prev / "registry.json").read_text())
         for it in p["failures"]:
             if it.get("cycle", 0) < int(spec.get("cycle", 0)):
-                items.append(it)
+                items.append({**it, "f": it.get("severity") or 0.0, "confirm_f": it.get("severity"),
+                              "key": it.get("discovery_key")})
     # global de-duplication across methods, keep most severe
     items = fs.dedupe(sorted(items, key=lambda c: -c.get("p_fail", 0)), float(spec.get("min_dist", 0.12)))
     items = items[: int(spec.get("max_items", 64))]

@@ -1,5 +1,5 @@
 {
- "prefix": "zk",
+ "prefix": "SET_IN_.remote/cluster_overrides.json",
  "cpu_partition": "ice-cpu",
  "gpu_partition": "ice-gpu",
  "qos": null,
@@ -7,13 +7,13 @@
  "mem_per_cpu_gb": 4,
  "max_submitted": 50,
  "reserve_submit": 4,
- "gpu_minutes_budget": 1860,
+ "gpu_minutes_budget": 1820,
  "gpu_walltime_min": 90,
  "min_gpu_walltime_min": 45,
  "gpu_cpus": 8,
  "gpu_share": 6,
- "max_gpu_workers": 20,
- "max_pending_gpu": 4,
+ "max_gpu_workers": 24,
+ "max_pending_gpu": 6,
  "gpu_types": [
   "h200",
   "h100",

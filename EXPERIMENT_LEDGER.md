@@ -1,7 +1,7 @@
 # Experiment ledger
 
 The authoritative machine-readable state lives on the cluster: queue files under
-`~/r7k2/q/{pending,claimed,done,failed}`, and results under `~/r7k2/o/<task id>`.
+the remote queue directories, and results under per-task output directories.
 `make collect` pulls a checkpoint-free snapshot into `artifacts/remote/`. This ledger summarises
 the snapshots. Counts below come from collected data only.
 

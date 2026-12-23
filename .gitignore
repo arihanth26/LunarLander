@@ -17,3 +17,6 @@ website/dist/
 
 # raw remote snapshots contain cluster paths
 artifacts/remote/
+
+# fetched checkpoints/specs contain cluster paths
+artifacts/policies/

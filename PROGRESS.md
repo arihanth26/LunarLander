@@ -1,6 +1,6 @@
 # Progress
 
-Timestamps are IST (Asia/Kolkata). Cluster events are taken from `~/r7k2/q/events.log`.
+Timestamps are IST (Asia/Kolkata). Cluster events are taken from `the remote event log`.
 
 ## 2026-12-23
 

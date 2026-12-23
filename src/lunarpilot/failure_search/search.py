@@ -124,7 +124,7 @@ def run_search(method: str, ev: Evaluator, budget_sims: int, dim: int, seed: int
 def dedupe(cands: list[dict], min_dist: float) -> list[dict]:
     """Greedy diversity filter in normalised parameter space (highest objective first)."""
     kept: list[dict] = []
-    for c in sorted(cands, key=lambda c: -c["f"]):
+    for c in sorted(cands, key=lambda c: -c.get("f", c.get("severity") or 0.0)):
         u = np.asarray(c["u"])
         if all(np.linalg.norm(u - np.asarray(k["u"])) / np.sqrt(len(u)) >= min_dist for k in kept):
             kept.append(c)

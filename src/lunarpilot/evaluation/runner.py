@@ -69,6 +69,7 @@ def run_episodes(env_name: str, policy, episodes: list[EpisodeSpec], n_parallel:
             traj[slot] = {"obs": [o.tolist()], "act": [], "rew": [], "engine": [], "extra": {}}
             if env_name.startswith("lunar"):
                 traj[slot]["terrain"] = _lunar_terrain(envs[slot])
+                traj[slot]["state"] = [_lunar_state(envs[slot])]
         else:
             traj[slot] = None
 
@@ -92,6 +93,8 @@ def run_episodes(env_name: str, policy, episodes: list[EpisodeSpec], n_parallel:
                 t["rew"].append(float(r))
                 t["engine"].append([float(info.get("engine_main", 0.0)), float(info.get("engine_side", 0.0))])
                 t["obs"].append(o.tolist())
+                if "state" in t:
+                    t["state"].append(_lunar_state(envs[s]))
                 if extra is not None:
                     for name, arr in extra.items():
                         t["extra"].setdefault(name, []).append(np.asarray(arr[j]).tolist())
@@ -116,6 +119,14 @@ def run_episodes(env_name: str, policy, episodes: list[EpisodeSpec], n_parallel:
         if r is not None:
             r["_eval_steps_per_s"] = n_steps / max(dt, 1e-9)
     return [r for r in results if r is not None]
+
+
+def _lunar_state(env) -> list[float]:
+    """True simulator state (world units): x, y, angle, vx, vy, left/right leg contact."""
+    u = env.unwrapped
+    p, v = u.lander.position, u.lander.linearVelocity
+    return [round(float(p.x), 4), round(float(p.y), 4), round(float(u.lander.angle), 4), round(float(v.x), 3),
+            round(float(v.y), 3), int(u.legs[0].ground_contact), int(u.legs[1].ground_contact)]
 
 
 def _lunar_terrain(env) -> dict:
