@@ -75,9 +75,20 @@ class Queue:
         return {p.stem for p in (self.q / "paused").glob("*")}
 
     # ------------------------------------------------------------ API
-    def add(self, task: dict) -> bool:
+    def known_ids(self) -> set[str]:
+        """All task ids in any state (one directory listing per state)."""
+        out: set[str] = set()
+        for s in STATES:
+            out.update(n[:-5] for n in os.listdir(self.q / s) if n.endswith(".json"))
+        return out
+
+    def add(self, task: dict, known: set[str] | None = None) -> bool:
         """Add a task if no task with this id exists in any state (idempotent)."""
         tid = task["id"]
+        if known is not None:
+            if tid in known:
+                return False
+            known.add(tid)
         if self.state_of(tid) is not None:
             return False
         task = {"retries": 0, "max_retries": 2, "priority": 0, "deps": [], "cpus": 1, "gpu": 0,
@@ -85,13 +96,35 @@ class Queue:
         self._write(self.path("pending", tid), task)
         return True
 
-    def eligible(self, worker_has_gpu: bool, free_cpus: int, free_gpu_slots: int, minutes_left: float) -> list[dict]:
-        done = self.done_ids()
-        paused = self.paused_families()
-        out = []
+    INDEX_FIELDS = ("id", "deps", "cpus", "gpu", "est_min", "resumable", "priority", "created", "family", "gpu_pref",
+                    "strict_cpu", "wave", "kind")
+
+    def build_index(self) -> list[dict]:
+        """Compact summary of pending tasks (one file) so workers avoid scanning the queue."""
+        items = []
         for p in (self.q / "pending").glob("*.json"):
             t = self.read(p)
-            if t is None or t.get("family") in paused:
+            if t:
+                items.append({k: t.get(k) for k in self.INDEX_FIELDS if k in t})
+        self._write(self.q / "index.json", {"t": time.time(), "pending": items, "done": sorted(self.ids("done"))})
+        return items
+
+    def _pending_items(self) -> tuple[list[dict], set[str]]:
+        idx = self.read(self.q / "index.json")
+        if idx and time.time() - idx.get("t", 0) < 300:
+            return idx["pending"], set(idx["done"]) | self.done_ids()
+        return [t for t in (self.read(p) for p in (self.q / "pending").glob("*.json")) if t], self.done_ids()
+
+    def eligible(self, worker_has_gpu: bool, free_cpus: int, free_gpu_slots: int, minutes_left: float,
+                 items: list[dict] | None = None, done: set[str] | None = None) -> list[dict]:
+        if items is None:
+            items, done = self._pending_items()
+        done = done if done is not None else self.done_ids()
+        paused = self.paused_families()
+        out = []
+        for t in items:
+            t = {"cpus": 1, "gpu": 0, "est_min": 30, "priority": 0, "created": 0, **t}
+            if t.get("family") in paused:
                 continue
             if any(d not in done for d in t.get("deps", [])):
                 continue

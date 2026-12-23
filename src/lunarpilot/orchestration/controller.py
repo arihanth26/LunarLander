@@ -190,15 +190,26 @@ class Controller:
         submitted = []
         # --- demand
         mins_ref = 10_000
-        el_gpu = self.q.eligible(True, 10_000, 10_000, mins_ref)
-        el_cpu = self.q.eligible(False, 10_000, 0, mins_ref)
+        items = self.q.build_index()
+        done = self.q.done_ids()
+        el_gpu = self.q.eligible(True, 10_000, 10_000, mins_ref, items=items, done=done)
+        el_cpu = self.q.eligible(False, 10_000, 0, mins_ref, items=items, done=done)
         gpu_demand = sum(1 for t in el_gpu if t["gpu"])
         cpu_demand = sum(t["cpus"] for t in el_cpu)
         # --- GPU workers within the concurrent GPU-minute budget
         used = sum(j["left_min"] if j["state"] == "RUNNING" else j["limit_min"] for j in gpu_jobs)
         budget = cfg["gpu_minutes_budget"] - used
         pending_gpu = sum(1 for j in gpu_jobs if j["state"] == "PENDING")
-        gpu_capacity = len(gpu_jobs) * cfg["gpu_share"]
+        # real capacity: live workers report their slot counts; pending jobs use the config value
+        live = {}
+        for p in (self.q.q / "workers").glob("*.json"):
+            w = self.q.read(p)
+            if w and not w.get("exited") and time.time() - w.get("t", 0) < 300:
+                live[p.stem] = w
+        gpu_capacity = 0
+        for j in gpu_jobs:
+            w = live.get(j.get("id", ""))
+            gpu_capacity += w.get("gpu_share", 4) if w else cfg["gpu_share"]
         free: dict[str, int] | None = None
         while (gpu_demand > gpu_capacity and pending_gpu < cfg.get("max_pending_gpu", 2)
                and total_jobs < cap and len(gpu_jobs) < cfg["max_gpu_workers"]):
@@ -234,8 +245,13 @@ class Controller:
             pending_gpu += 1
             total_jobs += 1
         # --- CPU workers
-        cpu_capacity = sum(cfg["cpu_worker_cpus"] - 1 for _ in cpu_jobs) + sum(
-            cfg.get("gpu_cpus", 8) - 1 - cfg["gpu_share"] for _ in gpu_jobs)
+        cpu_capacity = 0
+        for j in cpu_jobs + gpu_jobs:
+            w = live.get(j.get("id", ""))
+            if w:
+                cpu_capacity += max(0, w.get("cpus", 7) - (w.get("gpu_share", 0) or 0))
+            else:
+                cpu_capacity += cfg["cpu_worker_cpus"] - 1 if j in cpu_jobs else 8
         pending_cpu = sum(1 for j in cpu_jobs if j["state"] == "PENDING")
         while (cpu_demand > cpu_capacity and len(cpu_jobs) < cfg["max_cpu_workers"] and total_jobs < cap
                and pending_cpu < cfg.get("max_pending_cpu", 4)):
@@ -247,6 +263,37 @@ class Controller:
             cpu_jobs.append({"state": "PENDING"})
             cpu_capacity += cfg["cpu_worker_cpus"] - 1
             pending_cpu += 1
+            total_jobs += 1
+        # --- spill-over: CPU work is backed up and CPU-only workers cannot be scheduled
+        # (partition full) -> GPU nodes with idle cores serve the CPU queue, within budget
+        while (cpu_demand > cpu_capacity and pending_cpu >= 2 and pending_gpu < cfg.get("max_pending_gpu", 2)
+               and total_jobs < cap and len(gpu_jobs) < cfg["max_gpu_workers"]):
+            minutes = int(min(cfg["gpu_walltime_min"], budget))
+            if minutes < cfg.get("min_gpu_walltime_min", 45):
+                break
+            if free is None:
+                try:
+                    free = free_gpus(cfg.get("gpu_cpus_by_type", cfg["gpu_cpus"]), cfg["mem_per_cpu_gb"])
+                except Exception as e:
+                    self.q.log("free_gpus_error", err=str(e)[:200])
+                    break
+            # only types that can start now; prefer more cores per GPU for CPU work
+            by_cores = sorted((t for t in cfg["gpu_types"] if free.get(t, 0) > 0),
+                              key=lambda t: (-cfg.get("gpu_cpus_by_type", {}).get(t, 8), GPU_RANK.index(t)))
+            if not by_cores:
+                break
+            typ = by_cores[0]
+            free[typ] -= 1
+            ncpu = cfg.get("gpu_cpus_by_type", {}).get(typ, cfg["gpu_cpus"])
+            jid = submit(worker_script(self.root, cfg, f"{self.prefix}g{GPU_RANK.index(typ)}",
+                                       GPU_PARTITION.get(typ, cfg["gpu_partition"]), ncpu, minutes, f"gpu:{typ}:1",
+                                       cfg["gpu_share"]))
+            submitted.append({"jid": jid, "type": typ, "minutes": minutes, "reason": "cpu-spillover"})
+            self.q.log("submit_gpu_worker", jid=jid, type=typ, minutes=minutes, reason="cpu-spillover")
+            gpu_jobs.append({"state": "PENDING", "limit_min": minutes, "left_min": minutes, "gres": "gpu"})
+            budget -= minutes
+            cpu_capacity += ncpu - 1 - cfg["gpu_share"]
+            pending_gpu += 1
             total_jobs += 1
         return {"jobs": jobs, "submitted": submitted, "gpu_demand": gpu_demand, "cpu_demand": cpu_demand,
                 "gpu_budget_left": budget}

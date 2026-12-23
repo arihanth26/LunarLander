@@ -96,7 +96,8 @@ def main() -> int:
             last_work = time.time()
         # ------------------------------------------------ heartbeat
         q.heartbeat(wid, {"host": socket.gethostname(), "running": list(running), "free_cpus": len(free_cores),
-                          "gpu": gpu_name, "gpu_free": gpu_free, "end": args.end, "exited": False})
+                          "gpu": gpu_name, "gpu_free": gpu_free, "gpu_share": args.gpu_share,
+                          "cpus": len(usable), "end": args.end, "exited": False})
         if stopping or minutes_left * 60 < margin_claim:
             if not running:
                 break

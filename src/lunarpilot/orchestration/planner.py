@@ -258,7 +258,8 @@ def plan(q: Queue, cfg: dict) -> int:
         tasks += stages.stages_w3plus(q, cfg)
     except ImportError:
         pass
-    added = sum(q.add(t) for t in tasks)
+    known = q.known_ids()
+    added = sum(q.add(t, known) for t in tasks)
     if added:
         q.log("planner_added", n=added)
     return added
