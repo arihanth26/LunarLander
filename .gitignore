@@ -1,0 +1,19 @@
+# local-only remote deployment mapping (never commit)
+.remote/
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+runs/
+artifacts/raw/
+*.pt
+*.zip
+*.pkl
+website/node_modules/
+website/dist/
+.env
+
+# raw remote snapshots contain cluster paths
+artifacts/remote/

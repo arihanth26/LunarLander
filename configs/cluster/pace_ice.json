@@ -1,0 +1,38 @@
+{
+ "prefix": "zk",
+ "cpu_partition": "ice-cpu",
+ "gpu_partition": "ice-gpu",
+ "qos": null,
+ "account": null,
+ "mem_per_cpu_gb": 4,
+ "max_submitted": 50,
+ "reserve_submit": 4,
+ "gpu_minutes_budget": 1500,
+ "gpu_walltime_min": 90,
+ "min_gpu_walltime_min": 45,
+ "gpu_cpus": 8,
+ "gpu_share": 4,
+ "max_gpu_workers": 16,
+ "max_pending_gpu": 3,
+ "gpu_types": [
+  "h200",
+  "h100",
+  "a100",
+  "l40s",
+  "a40"
+ ],
+ "cpu_worker_cpus": 8,
+ "cpu_walltime_min": 240,
+ "max_cpu_workers": 24,
+ "max_pending_cpu": 6,
+ "controller_walltime_min": 480,
+ "gpu_cpus_by_type": {
+  "h200": 16,
+  "h100": 16,
+  "a100": 28,
+  "l40s": 16,
+  "a40": 24,
+  "v100": 12,
+  "rtx_6000": 8
+ }
+}

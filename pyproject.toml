@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lunarpilot"
+version = "0.1.0"
+description = "Failure-driven robust reinforcement learning and adaptive policy selection under environmental uncertainty"
+authors = [{ name = "Arihanth Jayavijayan" }]
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+  "torch>=2.4", "gymnasium==1.1.1", "numpy", "scipy", "pandas", "optuna", "cma",
+  "scikit-learn", "stable-baselines3==2.6.0", "onnx", "onnxruntime", "matplotlib",
+  "seaborn", "pyyaml", "tqdm", "psutil",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501", "B008", "B023"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
