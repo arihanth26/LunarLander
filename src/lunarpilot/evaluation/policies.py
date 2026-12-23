@@ -36,6 +36,7 @@ class HeuristicLunarPolicy:
         class _E:
             def __init__(self, c):
                 self.continuous = c
+                self.unwrapped = self
 
         e = _E(self.continuous)
         return np.array([heuristic(e, o) for o in obs])

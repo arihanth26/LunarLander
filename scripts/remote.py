@@ -39,6 +39,11 @@ def ssh(cmd: str, timeout: int = 120) -> str:
     return "\n".join(l for l in r.stdout.splitlines() if not l.strip().startswith("*")) + r.stderr[-500:]
 
 
+def admin(args: str) -> str:
+    m = mod("lunarpilot.orchestration.admin")
+    return ssh(f"cd {ROOT} && module load python/3.11.9 >/dev/null 2>&1; PYTHONPATH={ROOT}/c .e/bin/python -m {m} {ROOT} {args}")
+
+
 def mod(name: str) -> str:
     return json.loads((REPO / ".remote" / "map.json").read_text())[name]
 
@@ -57,15 +62,10 @@ def main() -> int:
         print(ssh(f"cat {ROOT}/s/wave_status.csv"))
     elif cmd == "events":
         print(ssh(f"tail -n 40 {ROOT}/q/events.log | cut -c1-240"))
-    elif cmd == "resume":
-        # (re)start a controller if none is alive; safe to run any time
-        c = mod("lunarpilot.orchestration.controller")
-        print(ssh(f"rm -f {ROOT}/STOP; cd {ROOT} && module load python/3.11.9 >/dev/null 2>&1; "
-                  f"PYTHONPATH={ROOT}/c .e/bin/python -c 'import importlib,json,time;from pathlib import Path;"
-                  f"C=importlib.import_module(\"{c}\");r=Path(\"{ROOT}\").expanduser();cfg=json.load(open(r/\"cfg.json\"));"
-                  f"d=json.load(open(r/\"q\"/\"controller.json\")) if (r/\"q\"/\"controller.json\").exists() else {{}};"
-                  f"alive=d and not d.get(\"exited\") and time.time()-d.get(\"t\",0)<300;"
-                  f"print(\"controller alive\", d.get(\"jid\")) if alive else print(\"submitted\", C.submit(C.controller_script(r,cfg,cfg[\"controller_walltime_min\"])))'"))
+    elif cmd == "resume":  # (re)start a controller if none is alive; safe any time
+        print(admin("resume"))
+    elif cmd == "retry-family":  # after a fix: requeue a paused family's failed tasks
+        print(admin(f"retry-family {sys.argv[2]}"))
     elif cmd == "stop":
         print(ssh(f"touch {ROOT}/STOP; echo 'STOP flag set: controller stops planning/submitting; running tasks finish'"))
     elif cmd == "collect":

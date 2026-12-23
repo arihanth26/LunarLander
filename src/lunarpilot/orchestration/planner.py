@@ -196,7 +196,8 @@ def wave2(q: Queue) -> list[dict]:
                     study.add_trial(optuna.trial.create_trial(params=t["spec"]["hpo_params"], distributions=dists,
                                                               value=float(v["val_score"])))
         i = len(trials)
-        while i < n0 and in_flight < HPO_PARALLEL:
+        par = n0 if env == "walker" else HPO_PARALLEL  # walker is the critical path: all trials at once
+        while i < n0 and in_flight < par:
             trial = study.ask(dists)
             params = {k: (v.item() if hasattr(v, "item") else v) for k, v in trial.params.items()}
             key = f"hpo/{env}/{algo}/t{i}"
