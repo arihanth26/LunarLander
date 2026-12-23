@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import LanderCanvas, { usePlayback } from '../components/LanderCanvas'
 import { BarCI } from '../components/Charts'
-import { pct, useData, type Agg, type CI, type Replays, type Results } from '../lib/data'
+import { pct, useData, type Agg, type CI, type Paired, type Replays, type Results } from '../lib/data'
 
 const METHOD = { tpe: 'TPE (Bayesian optimisation)', cmaes: 'CMA-ES', cem: 'Cross-entropy method', lhs: 'Latin hypercube', random: 'Uniform random' } as Record<string, string>
 const DIMS = ['gravity', 'wind', 'turbulence', 'obs_noise', 'obs_dropout', 'action_delay', 'action_noise', 'engine']
@@ -43,11 +43,6 @@ export default function Failures() {
   const methods = Object.keys(METHOD).filter((m) => s[m])
   const metric = (m: string, f: string) => (s[m][f] as CI)
   const reg = r.registries[target]
-  const fd = r.failure_driven.ppo ?? {}
-  const fdRows: [string, string][] = [['standard/c0', 'Standard (cycle-0 base)'], ['dr/c0', 'Domain randomisation'], ['fd/c1', 'Failure-driven · cycle 1'], ['fddiv/c1', 'Diversity-aware FD · cycle 1'],
-    ['fd/c2', 'Failure-driven · cycle 2'], ['fddiv/c2', 'Diversity-aware FD · cycle 2'], ['fd/c3', 'Failure-driven · cycle 3'], ['xstd_steps/c1', 'Extra standard training (matched steps, c1)'],
-    ['xdr_steps/c1', 'Extra DR training (matched steps, c1)'], ['xstd_total/c1', 'Extra standard (matched total sims, c1)'], ['xdr_total/c1', 'Extra DR (matched total sims, c1)'],
-    ['xstd_steps/c2', 'Extra standard (matched steps, c2)'], ['xdr_steps/c2', 'Extra DR (matched steps, c2)']]
   const cell = (v?: Agg, f: keyof Agg = 'ood') => { const c = v?.[f] as CI | undefined; return c ? <>{pct(c[0])}<span className="ci">{pct(c[1])}–{pct(c[2])}</span></> : '—' }
   return (
     <div className="wrap" style={{ padding: '40px 24px' }}>
@@ -78,12 +73,65 @@ export default function Failures() {
             {DIMS.map((d) => <td key={d} className="num">{Number(f.scenario[d]).toFixed(d === 'action_delay' ? 0 : 2)}</td>)}</tr>)}
             {!reg.failures.length && <tr><td colSpan={12} className="note">No solvable confirmed failure for this target within the budget.</td></tr>}</tbody></table></div>}
       </div>
-      <h2 style={{ margin: '28px 0 12px' }}>Failure-driven retraining vs matched controls (PPO, 5 seeds)</h2>
-      <div className="panel">
-        <div className="table-wrap"><table><thead><tr><th>Policy</th><th>Seeds</th><th>Nominal</th><th>OOD</th><th>Worst group</th></tr></thead>
-          <tbody>{fdRows.filter(([k]) => fd[k]).map(([k, label]) => <tr key={k}><td>{label}</td><td className="num">{fd[k].n_seeds}</td><td className="num">{cell(fd[k], 'g_nominal')}</td><td className="num">{cell(fd[k], 'ood')}</td><td className="num">{cell(fd[k], 'worst_group')}</td></tr>)}</tbody></table></div>
-        <p className="note" style={{ marginTop: 10 }}>Each cycle warm-starts from the previous policy and trains 40% of the base budget on a 40/30/30 mix of nominal, randomised and discovered scenarios. Controls warm-start from the same base policy with the same training steps (matched A) or with discovery simulations added (matched B). Later cycles appear as they complete.</p>
-      </div>
+      <Retraining r={r} cell={cell} />
     </div>
+  )
+}
+
+const VARIANT: Record<string, string> = { fd: 'Failure-driven', fddiv: 'Diversity-aware failure-driven' }
+const CONTROL: Record<string, string> = {
+  xstd_steps: 'extra standard training · matched steps', xstd_total: 'extra standard training · matched total sims',
+  xdr_steps: 'extra DR training · matched steps', xdr_total: 'extra DR training · matched total sims',
+  standard_c0: 'cycle-0 standard policy', dr_c0: 'DR policy (full budget)',
+}
+
+function Delta({ p }: { p?: Paired }) {
+  if (!p?.diff) return <>—</>
+  const [m, lo, hi] = p.diff
+  const cls = lo > 0 ? 'pos' : hi < 0 ? 'neg' : ''
+  const s = (v: number) => `${v >= 0 ? '+' : '−'}${Math.abs(100 * v).toFixed(1)}`
+  return <span className={`delta ${cls}`}>{s(m)} pp<span className="ci">{s(lo)} to {s(hi)}</span></span>
+}
+
+function Retraining({ r, cell }: { r: Results; cell: (v?: Agg, f?: keyof Agg) => React.ReactNode }) {
+  const algos = Object.keys(r.fd_compare ?? {})
+  const [algo, setAlgo] = useState(algos.includes('ppo') ? 'ppo' : algos[0])
+  const [mode, setMode] = useState<'fixed' | 'selected'>('fixed')
+  const cmp = r.fd_compare?.[algo]
+  const fd = r.failure_driven[algo] ?? {}
+  const name = r.algorithms.lunar[algo]?.name ?? algo
+  if (!cmp) return null
+  const rows = Object.entries(cmp[mode])
+  const absRows = Object.keys(fd).filter((k) => fd[k].n_seeds >= 5).sort((a, b) => {
+    const [va, ca] = a.split('/'); const [vb, cb] = b.split('/')
+    return ca.localeCompare(cb) || va.localeCompare(vb)
+  })
+  return (
+    <>
+      <h2 style={{ margin: '28px 0 12px' }}>Does retraining on discovered failures help? (RQ4)</h2>
+      <div className="panel">
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+          <div className="seg" role="group" aria-label="Algorithm">{algos.map((a) => <button key={a} className={a === algo ? 'on' : ''} onClick={() => setAlgo(a)}>{r.algorithms.lunar[a]?.name ?? a}</button>)}</div>
+          <div className="seg" role="group" aria-label="Cycle">
+            <button className={mode === 'fixed' ? 'on' : ''} onClick={() => setMode('fixed')}>Fixed cycle {cmp.fixed_cycle} (pre-registered)</button>
+            <button className={mode === 'selected' ? 'on' : ''} onClick={() => setMode('selected')}>Cycle selected on validation</button>
+          </div>
+        </div>
+        <p className="note" style={{ marginBottom: 10 }}>
+          Paired differences on the held-out test suite, {name}, failure-driven minus control. Each seed's failure-driven run and its controls warm-start from the same cycle-0 policy, so differences are taken within a seed and then bootstrapped over the {cmp.seeds.length} seeds.
+          Green or red = 95% interval excludes zero. With 5 seeds an exact two-sided Wilcoxon test cannot go below p = 0.0625, so the intervals and win counts carry the evidence.
+        </p>
+        <div className="table-wrap"><table><thead><tr><th>Failure-driven variant</th><th>Compared with</th><th>Δ OOD success</th><th>Δ worst group</th><th>Δ nominal</th><th>Seeds won (OOD)</th></tr></thead>
+          <tbody>{rows.map(([k, v]) => { const [va, ...rest] = k.split('_vs_'); const ctl = rest.join('_vs_'); return (
+            <tr key={k}><td>{VARIANT[va] ?? va}</td><td>{CONTROL[ctl] ?? ctl}</td><td className="num"><Delta p={v.ood} /></td><td className="num"><Delta p={v.worst_group} /></td><td className="num"><Delta p={v.nominal} /></td><td className="num">{v.ood.wins}/{v.ood.n}</td></tr>) })}</tbody></table></div>
+        {mode === 'selected' && <p className="note" style={{ marginTop: 8 }}>Selected cycle per seed (validation split only; a cycle is accepted when validation OOD success rises ≥ 2 pp without a nominal drop &gt; 3 pp): {Object.entries(cmp.selected_cycles).map(([v, m]) => `${VARIANT[v] ?? v}: ${Object.values(m).map((c) => `c${c}`).join(', ')}`).join(' · ')}. Controls are compared at the same cycle, i.e. the same budget.</p>}
+        <details style={{ marginTop: 14 }}><summary>Absolute success by cycle (all policies with 5 seeds)</summary>
+          <div className="table-wrap" style={{ marginTop: 10 }}><table><thead><tr><th>Policy / cycle</th><th>Seeds</th><th>Nominal</th><th>OOD</th><th>Worst group</th></tr></thead>
+            <tbody>{absRows.map((k) => <tr key={k}><td className="mono">{k}</td><td className="num">{fd[k].n_seeds}</td><td className="num">{cell(fd[k], 'g_nominal')}</td><td className="num">{cell(fd[k], 'ood')}</td><td className="num">{cell(fd[k], 'worst_group')}</td></tr>)}</tbody></table></div>
+          <p className="note" style={{ marginTop: 8 }}>Cycles 4–5 run only for seeds that were still improving on validation, so they are left out here to avoid survivor bias.</p>
+        </details>
+        <p className="note" style={{ marginTop: 10 }}>Each cycle warm-starts from the previous policy and trains 40% of the base budget on a 40/30/30 mix of nominal, randomised and discovered scenarios. Matched-steps controls get the same training steps; matched-total controls also get the discovery and confirmation simulations as extra training.</p>
+      </div>
+    </>
   )
 }

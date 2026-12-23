@@ -19,7 +19,9 @@
   "h100",
   "a100",
   "l40s",
-  "a40"
+  "a40",
+  "rtx_6000",
+  "v100"
  ],
  "cpu_worker_cpus": 8,
  "cpu_walltime_min": 240,

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 REPO = Path(__file__).resolve().parents[1]
 R = REPO / "artifacts" / "remote"
@@ -90,6 +91,108 @@ def test_evals(tasks, prefix: str):
     return res
 
 
+def paired(a: list[float], b: list[float], seed=0) -> dict:
+    """Paired difference a-b over seeds: mean, bootstrap 95% CI, wins, Wilcoxon p (two-sided)."""
+    d = np.asarray(a) - np.asarray(b)
+    out = {"n": int(len(d)), "diff": boot_ci(d.tolist(), seed=seed), "wins": int((d > 0).sum())}
+    try:
+        out["wilcoxon_p"] = float(stats.wilcoxon(d).pvalue) if len(d) >= 2 and np.any(d != 0) else None
+    except ValueError:
+        out["wilcoxon_p"] = None
+    return out
+
+
+def fd_compare(tasks) -> dict:
+    """RQ4.  Each failure-driven seed s and every control seed s start from the same cycle-0
+    policy, so comparisons are paired by s.  Primary: the pre-registered fixed cycle 3 (all
+    seeds reach it).  Secondary: the protocol-8 selected cycle per seed, chosen on the
+    validation split only, compared with each control at that same cycle (matched budget)."""
+    def test(run):
+        t = tasks.get(f"eval/{run}/test/best/n100")
+        return summary(t) if t else None
+
+    def val(run):
+        t = tasks.get(f"eval/{run}/val/best/n40")
+        s = summary(t) if t else None
+        return (s["ood"]["success"], s["nominal"]["success"]) if s else None
+
+    metric = {"ood": lambda s: s["ood"]["success"], "worst_group": lambda s: s["worst_group_success"],
+              "nominal": lambda s: s["nominal"]["success"]}
+    out = {}
+    algos = sorted({k.split("/")[2] for k in tasks if k.startswith("fd/lunar/")})
+    for algo in algos:
+        seeds = sorted({int(k.split("/")[4][1:]) for k in tasks if k.startswith(f"fd/lunar/{algo}/fd/")})
+        res = {"seeds": seeds, "fixed_cycle": 3, "fixed": {}, "selected": {}, "selected_cycles": {}}
+        controls = ["xstd_steps", "xstd_total", "xdr_steps", "xdr_total"]
+        for variant in ("fd", "fddiv"):
+            # selected cycle per seed (validation only)
+            sel = {}
+            for s in seeds:
+                best, bv = None, None
+                for cyc in range(1, 6):
+                    v = val(f"fd/lunar/{algo}/{variant}/s{s}/c{cyc}")
+                    if v is None:
+                        break
+                    if bv is None or (v[0] - bv[0] >= 0.02 and bv[1] - v[1] <= 0.03):
+                        best, bv = cyc, v
+                if best:
+                    sel[s] = best
+            res["selected_cycles"][variant] = sel
+            for mode, cyc_of in (("fixed", lambda s: 3), ("selected", lambda s: sel.get(s))):
+                for ctl in controls + ["standard_c0", "dr_c0"]:
+                    pairs = {m: ([], []) for m in metric}
+                    for s in seeds:
+                        cyc = cyc_of(s)
+                        if cyc is None:
+                            continue
+                        a = test(f"fd/lunar/{algo}/{variant}/s{s}/c{cyc}")
+                        b = (test(f"main/lunar/{algo}/{ctl[:-3]}/s{s}") if ctl.endswith("_c0")
+                             else test(f"ctl/lunar/{algo}/{ctl}/s{s}/c{cyc}"))
+                        if a and b:
+                            for m, f in metric.items():
+                                pairs[m][0].append(f(a))
+                                pairs[m][1].append(f(b))
+                    if pairs["ood"][0]:
+                        res[mode][f"{variant}_vs_{ctl}"] = {m: paired(*pairs[m]) for m in metric}
+        out[algo] = res
+    return out
+
+
+def routing(tasks) -> dict:
+    out = {}
+    fit = tasks.get("router/lunar/fit")
+    ev = tasks.get("router/lunar/evaluate")
+    if fit and result(fit):
+        r = result(fit)
+        out["offline"] = {"table": r["table"], "candidates": r["candidate_keys"], "best_fixed": r["best_fixed"],
+                          "n_train": r["n_train"], "n_eval": r["n_eval"], "model_bytes": r.get("model_bytes"),
+                          "per_candidate_eval_success": r.get("per_candidate_eval_success")}
+    if ev and result(ev):
+        r = result(ev)
+        out["closed_loop"] = r["modes"]
+        # no per-episode outputs were saved for this task: conservative unpaired normal CI
+        bf = r["modes"].get("best_fixed")
+        for mode, v in r["modes"].items():
+            if bf and mode != "best_fixed":
+                se = np.sqrt(v["success"] * (1 - v["success"]) / v["n"] + bf["success"] * (1 - bf["success"]) / bf["n"])
+                d = v["success"] - bf["success"]
+                v["delta_vs_best_fixed"] = [d, d - 1.96 * se, d + 1.96 * se]
+                v["delta_ci_method"] = "unpaired normal approximation (conservative)"
+        p = R / "o" / ev["id"] / "episodes.csv"
+        if p.exists():  # paired episode-level CI vs best fixed (same scenarios and seeds)
+            df = pd.read_csv(p)
+            if {"mode", "success", "episode"} <= set(df.columns):
+                piv = df.pivot_table(index="episode", columns="mode", values="success")
+                rng = np.random.default_rng(0)
+                for mode in piv.columns:
+                    if mode == "best_fixed":
+                        continue
+                    d = (piv[mode] - piv["best_fixed"]).dropna().to_numpy()
+                    bs = rng.choice(d, (10_000, len(d))).mean(1)
+                    out["closed_loop"][mode]["delta_vs_best_fixed"] = [float(d.mean()), *np.percentile(bs, [2.5, 97.5]).tolist()]
+    return out
+
+
 def main():
     tasks = load()
     OUT.mkdir(parents=True, exist_ok=True)
@@ -137,7 +240,7 @@ def main():
             for g, d in df.groupby("group"):
                 val = float(str(g).split("=")[1])
                 sw[f"{algo}/{st}"][axis][val].append(float(d["success"].mean()))
-    data["sweeps"] = {cfg: {axis: [{"x": x, **dict(zip(("mean", "lo", "hi"), boot_ci(v)))} for x, v in sorted(vals.items())]
+    data["sweeps"] = {cfg: {axis: [{"x": x, **dict(zip(("mean", "lo", "hi"), boot_ci(v), strict=True))} for x, v in sorted(vals.items())]
                             for axis, vals in axes.items()} for cfg, axes in sw.items()}
     # ---------------------------------------------------------------- learning curves
     curves = collections.defaultdict(list)
@@ -181,6 +284,8 @@ def main():
             if st in ("standard", "dr") and int(seed[1:]) < 5:
                 fd[algo][f"{st}/c0"].append(run_metrics(s))
     data["failure_driven"] = {a: {k: aggregate(v) for k, v in d.items()} for a, d in fd.items()}
+    data["fd_compare"] = fd_compare(tasks)
+    data["routing"] = routing(tasks)
     # ---------------------------------------------------------------- ablations & model size (RQ7)
     abl = collections.defaultdict(lambda: collections.defaultdict(list))
     for run, s in test_evals(tasks, "abl/lunar/").items():
@@ -205,7 +310,7 @@ def main():
     minutes = sum(sum(h.get("minutes", 0) for h in t["history"]) for t in tasks.values())
     kinds = collections.Counter(t["kind"] for t in tasks.values())
     episodes = 0
-    for k, t in tasks.items():
+    for t in tasks.values():
         if t["kind"] == "eval":
             s = summary(t)
             if s:

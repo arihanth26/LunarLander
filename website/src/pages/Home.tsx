@@ -41,6 +41,14 @@ export default function Home() {
   const search = r?.search ?? {}
   const bestSearch = Object.entries(search).sort((a, b) => ((b[1].confirmed_per_1000_sims as number[] | null)?.[0] ?? 0) - ((a[1].confirmed_per_1000_sims as number[] | null)?.[0] ?? 0))[0]
   const tel = rep?.replays.hero[0]
+  const fdOf = (a: string) => {
+    const f = r?.fd_compare?.[a]?.fixed
+    if (!f) return null
+    return Object.fromEntries(Object.entries(f).filter(([k]) => k.startsWith('fd_vs_')).map(([k, v]) => [k.slice(6), v]))
+  }
+  const fdPpo = fdOf('ppo'), fdDqn = fdOf('double_dqn')
+  const rt = r?.routing?.offline?.table, cl = r?.routing?.closed_loop
+  const pp = (v: number | null | undefined) => (v == null ? '—' : `${v >= 0 ? '+' : '−'}${Math.abs(100 * v).toFixed(0)} pp`)
   return (
     <>
       <section className="wrap" style={{ paddingTop: 40, paddingBottom: 56 }}>
@@ -111,7 +119,11 @@ export default function Home() {
                 {best && <div><h3>{best[1].name} is the most reliable algorithm tested</h3><p>{pct(best[1].g_nominal?.[0])} nominal and {pct(best[1].ood?.[0])} out-of-distribution success; the Stable-Baselines3 reference implementation reaches {pct(lunar.sb3_ppo?.g_nominal?.[0])} / {pct(lunar.sb3_ppo?.ood?.[0])}, which cross-validates the original implementation.</p></div>}
                 {drGain != null && <div><h3>Domain randomisation buys {Math.round(drGain * 100)} points of OOD success</h3><p>For PPO, OOD success moves from {pct(ppoS!.standard.ood![0])} to {pct(ppoS!.dr.ood![0])}; curriculum + randomisation reaches {pct(ppoS!.curriculum_dr?.ood?.[0])} while keeping nominal success at {pct(ppoS!.curriculum_dr?.g_nominal?.[0])}.</p></div>}
                 {bestSearch && <div><h3>Guided search finds confirmed failures; uniform search mostly does not</h3><p>At equal simulation budgets, {bestSearch[0].toUpperCase()} confirms {(bestSearch[1].confirmed_per_1000_sims as number[])[0].toFixed(2)} unique solvable failures per 1,000 simulations. See the Failure Lab for every method, including the ones that found none.</p></div>}
-                <div><h3>Failure-driven retraining: honest interim result</h3><p>After the first retraining cycle, failure-driven PPO does not yet beat the matched domain-randomisation control. Cycles 2–5 are running; the result will be reported either way.</p></div>
+                {fdPpo && fdDqn && <div><h3>Failure-driven retraining helps the value-based agent, not PPO</h3><p>
+                  Paired over 5 seeds at the pre-registered cycle 3: for Double DQN, failure-driven retraining beats matched extra standard training by {pp(fdDqn.xstd_steps?.ood.diff?.[0])} OOD ({fdDqn.xstd_steps?.ood.wins}/{fdDqn.xstd_steps?.ood.n} seeds), at a nominal cost of {pp(fdDqn.xstd_steps?.nominal.diff?.[0])}. Against matched DR its OOD success is level ({pp(fdDqn.xdr_steps?.ood.diff?.[0])}, interval includes zero) while nominal success is {pp(fdDqn.xdr_steps?.nominal.diff?.[0])} higher, because DR training degrades this agent's nominal flying.
+                  For PPO it beats extra standard training ({pp(fdPpo.xstd_steps?.ood.diff?.[0])}) but trails matched DR ({pp(fdPpo.xdr_steps?.ood.diff?.[0])}).</p></div>}
+                {rt && <div><h3>A context router edges out the best single policy offline; closed loop is inconclusive</h3><p>
+                  Choosing among 12 policies from 25 steps of observable context, the router MLP gains {pp(rt.router_mlp?.delta_vs_best_fixed as number)} (95% CI {pp(rt.router_mlp?.delta_ci95?.[0])} to {pp(rt.router_mlp?.delta_ci95?.[1])}) over the best single policy. Flying the episodes itself, the episode-level router is {pp(cl?.episode_router?.success != null && cl?.best_fixed ? cl.episode_router.success - cl.best_fixed.success : null)} ahead on 300 episodes, within noise.</p></div>}
               </div>
             </div>
           </div>

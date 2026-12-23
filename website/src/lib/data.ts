@@ -24,10 +24,26 @@ export interface Results {
   search: Record<string, Record<string, CI | number>>
   registries: { target: string; n: number; clusters: number; cost: number; failures: Failure[] }[]
   failure_driven: Record<string, Record<string, Agg>>
+  fd_compare: Record<string, FdCompare>
+  routing: Routing
   ablations: Record<string, Record<string, Agg>>
   model_size: Record<string, Record<string, Agg>>
   benchmark: { key: string; aggregate_sps: number; per_learner_sps: number; hardware: string }[]
   compute: { tasks_done: number; task_core_minutes: number; evaluation_episodes: number; training_runs: number; hpo_trials: number; by_kind: Record<string, number> }
+}
+
+// paired (same seed, same cycle-0 base policy) difference failure-driven minus control
+export interface Paired { n: number; diff: CI; wins: number; wilcoxon_p: number | null }
+export interface FdCompare {
+  seeds: number[]; fixed_cycle: number
+  fixed: Record<string, Record<'ood' | 'worst_group' | 'nominal', Paired>>
+  selected: Record<string, Record<'ood' | 'worst_group' | 'nominal', Paired>>
+  selected_cycles: Record<string, Record<string, number>>
+}
+export interface RouterRow { success: number; worst_group: number; per_group: Record<string, number>; delta_vs_best_fixed?: number | [number, number, number]; delta_ci95?: [number, number]; latency_ms?: number | null; latency_ms_p50?: number | null; switches_mean?: number; n?: number; utilization?: number[] }
+export interface Routing {
+  offline?: { table: Record<string, RouterRow>; candidates: string[]; best_fixed: number; n_train: number; n_eval: number; per_candidate_eval_success?: number[] }
+  closed_loop?: Record<string, RouterRow>
 }
 
 export interface Failure { sid: string; scenario: Record<string, number>; p_fail: number; method: string; failure_type: string; cluster: number }

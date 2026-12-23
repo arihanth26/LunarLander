@@ -61,19 +61,47 @@ def search_table():
     return "\n".join(out)
 
 
-def fd_table():
-    fd = D["failure_driven"].get("ppo", {})
-    names = [("standard/c0", "Standard (base policy, cycle 0)"), ("dr/c0", "Domain randomisation"),
-             ("fd/c1", "Failure-driven, cycle 1"), ("fddiv/c1", "Diversity-aware failure-driven, cycle 1"),
-             ("fd/c2", "Failure-driven, cycle 2"), ("fddiv/c2", "Diversity-aware failure-driven, cycle 2"),
-             ("fd/c3", "Failure-driven, cycle 3"), ("xstd_steps/c1", "Extra standard training (matched steps, c1)"),
-             ("xdr_steps/c1", "Extra DR training (matched steps, c1)"), ("xstd_total/c1", "Extra standard (matched total sims, c1)"),
-             ("xdr_total/c1", "Extra DR (matched total sims, c1)")]
-    out = ["| Policy | Seeds | Nominal | OOD (95% CI) | Worst group |", "|---|---|---|---|---|"]
-    for k, name in names:
-        if k in fd:
-            v = fd[k]
-            out.append(f"| {name} | {v['n_seeds']} | {p(v.get('g_nominal'))} | {pci(v.get('ood'))} | {p(v.get('worst_group'))} |")
+CTRL = {"xstd_steps": "Extra standard training, matched steps", "xstd_total": "Extra standard training, matched total sims",
+        "xdr_steps": "Extra DR training, matched steps", "xdr_total": "Extra DR training, matched total sims",
+        "standard_c0": "Cycle-0 standard policy", "dr_c0": "DR policy (full budget)"}
+
+
+def pp(c):
+    """signed percentage-point difference with CI"""
+    if not c:
+        return "—"
+    s = lambda v: f"{'+' if v >= 0 else '−'}{abs(100 * v):.1f}"  # noqa: E731
+    return f"{s(c[0])} ({s(c[1])} to {s(c[2])})"
+
+
+def fd_table(algo):
+    cmp = D.get("fd_compare", {}).get(algo)
+    if not cmp:
+        return "_pending_"
+    out = ["| Compared with | Δ OOD success, pp (95% CI) | Δ worst group, pp | Δ nominal, pp | Seeds won (OOD) |",
+           "|---|---|---|---|---|"]
+    for ctl, name in CTRL.items():
+        v = cmp["fixed"].get(f"fd_vs_{ctl}")
+        if v:
+            out.append(f"| {name} | {pp(v['ood']['diff'])} | {pp(v['worst_group']['diff'])} | {pp(v['nominal']['diff'])} | "
+                       f"{v['ood']['wins']}/{v['ood']['n']} |")
+    return "\n".join(out)
+
+
+def router_table():
+    off = D.get("routing", {}).get("offline")
+    if not off:
+        return "_pending_"
+    names = {"best_fixed": "Best single policy (chosen on router-train)", "rules": "Hand-written rules", "logreg": "Logistic regression",
+             "gbt": "Gradient-boosted trees", "router_mlp": "Router MLP (PyTorch → ONNX)", "linucb": "LinUCB bandit",
+             "privileged_oracle": "Privileged oracle (hidden parameters)", "retrospective_oracle": "Retrospective oracle (upper bound)"}
+    out = ["| Selector | Success | Worst group | Δ vs best single policy, pp (95% CI) | Latency |", "|---|---|---|---|---|"]
+    for k, name in names.items():
+        v = off["table"].get(k)
+        if v:
+            d = "reference" if k == "best_fixed" else pp([v["delta_vs_best_fixed"], *v["delta_ci95"]])
+            lat = f"{v['latency_ms']:.2f} ms" if v.get("latency_ms") else "—"
+            out.append(f"| {name} | {p([v['success']], 1)} | {p([v['worst_group']], 1)} | {d} | {lat} |")
     return "\n".join(out)
 
 
@@ -93,7 +121,11 @@ def main():
     ppo, sb3 = a.get("ppo", {}), a.get("sb3_ppo", {})
     s = D["strategies"].get("ppo", {})
     c = D["compute"]
-    fd = D["failure_driven"].get("ppo", {})
+    fdc = D.get("fd_compare", {})
+    fdp = {k[6:]: v for k, v in fdc.get("ppo", {}).get("fixed", {}).items() if k.startswith("fd_vs_")}
+    fdq = {k[6:]: v for k, v in fdc.get("double_dqn", {}).get("fixed", {}).items() if k.startswith("fd_vs_")}
+    rt = D.get("routing", {}).get("offline", {}).get("table", {})
+    cl = D.get("routing", {}).get("closed_loop", {})
     best_search = max(D["search"].items(), key=lambda kv: (kv[1].get("confirmed_per_1000_sims") or [0])[0])
     txt = f"""# LunarPilot
 
@@ -103,7 +135,7 @@ def main():
 
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-3776AB) ![PyTorch](https://img.shields.io/badge/PyTorch-2.7-EE4C2C) ![Gymnasium](https://img.shields.io/badge/Gymnasium-1.1.1-0081A5) ![Status](https://img.shields.io/badge/experiments-in%20progress-FFAD55)
 
-> **Status ({D['generated']}):** experiments are still running on Georgia Tech's PACE ICE cluster. Every number below is generated from completed runs by `scripts/make_readme.py`; routing, BipedalWalker and later retraining cycles will be added as they finish.
+> **Status ({D['generated']}):** experiments are still running on Georgia Tech's PACE ICE cluster. Every number below is generated from completed runs by `scripts/make_readme.py`; LunarLander retraining and routing are complete; BipedalWalker results will be added as they finish.
 
 ## Demonstration
 
@@ -122,8 +154,9 @@ A landing counts as successful only when the simulator reports the craft at rest
 1. **PPO is the most reliable algorithm tested:** {p(ppo.get('g_nominal'))} nominal and {p(ppo.get('ood'))} out-of-distribution success over {ppo.get('n_seeds')} seeds. The Stable-Baselines3 reference reaches {p(sb3.get('g_nominal'))} / {p(sb3.get('ood'))}, independently validating the original implementation.
 2. **Domain randomisation trades nominal for robust performance; curriculum + randomisation avoids the trade-off:** PPO OOD success rises from {p(s.get('standard', {}).get('ood'))} to {p(s.get('dr', {}).get('ood'))} with randomisation (nominal {p(s.get('standard', {}).get('g_nominal'))} → {p(s.get('dr', {}).get('g_nominal'))}), while curriculum + randomisation reaches {p(s.get('curriculum_dr', {}).get('ood'))} OOD at {p(s.get('curriculum_dr', {}).get('g_nominal'))} nominal.
 3. **Guided search finds confirmed failures that uniform search misses:** at equal budgets {METHOD[best_search[0]]} confirms {n(best_search[1].get('confirmed_per_1000_sims'), 2)} unique, solvable failures per 1,000 simulations; uniform random search confirmed {n(D['search'].get('random', {}).get('confirmed_per_1000_sims'), 2)}. CMA-ES underperformed in this setting (see Limitations).
-4. **Failure-driven retraining has not (yet) beaten matched domain randomisation.** After cycle 1, failure-driven PPO reaches {p(fd.get('fd/c1', {}).get('ood'))} OOD success versus {p(fd.get('standard/c0', {}).get('ood'))} for its base policy (overlapping intervals, no clear gain) and {p(fd.get('xdr_steps/c1', {}).get('ood'))} for the matched extra-DR control. Further cycles are running and will be reported regardless of outcome.
-5. **Small policy networks are latency-bound:** one CPU core trains a DQN learner ~3× faster than a datacenter GPU per learner, which shaped the cluster strategy (see [Training efficiency](#training-efficiency)).
+4. **Failure-driven retraining helps the value-based agent but not PPO.** Paired over 5 seeds at the pre-registered cycle 3, failure-driven Double DQN beats matched extra standard training by {pp(fdq.get('xstd_steps', {}).get('ood', {}).get('diff'))} pp OOD ({fdq.get('xstd_steps', {}).get('ood', {}).get('wins')}/5 seeds), at a nominal cost of {pp(fdq.get('xstd_steps', {}).get('nominal', {}).get('diff'))} pp. Against matched DR its OOD success is level ({pp(fdq.get('xdr_steps', {}).get('ood', {}).get('diff'))} pp) while nominal success is {pp(fdq.get('xdr_steps', {}).get('nominal', {}).get('diff'))} pp higher. For PPO it beats extra standard training ({pp(fdp.get('xstd_steps', {}).get('ood', {}).get('diff'))} pp) but trails matched DR ({pp(fdp.get('xdr_steps', {}).get('ood', {}).get('diff'))} pp). The RQ4 hypothesis (beat both standard and DR controls) is therefore **not supported** as stated; failure-driven training is a nominal-preserving alternative to DR for the value-based agent.
+5. **A context router beats the best single policy offline, not yet in closed loop.** Choosing among 12 policies from 25 steps of observable context, the router MLP gains {pp([rt.get('router_mlp', {}).get('delta_vs_best_fixed'), *rt.get('router_mlp', {}).get('delta_ci95', [0, 0])]) if rt.get('router_mlp') else '—'} pp at {rt.get('router_mlp', {}).get('latency_ms', 0):.2f} ms per decision. Flying the episodes itself, the episode-level router is ahead by {pp(cl.get('episode_router', {}).get('delta_vs_best_fixed'))} pp on 300 episodes, within noise, and online switching does not help.
+6. **Small policy networks are latency-bound:** one CPU core trains a DQN learner ~3× faster than a datacenter GPU per learner, which shaped the cluster strategy (see [Training efficiency](#training-efficiency)).
 
 ## Interactive website
 
@@ -181,9 +214,21 @@ Eight-dimensional disturbance space, 1,200 simulations per search; candidates ar
 
 ## Failure-driven retraining
 
-{fd_table()}
+Each cycle searches for failures of the current policy (TPE + CMA-ES, 600 simulations each), confirms them, and retrains for 40% of the base budget on a 40/30/30 mix of nominal, randomised and discovered scenarios. Every control warm-starts from the same cycle-0 policy as the failure-driven run of that seed, so the tables report **paired differences (failure-driven minus control)** at the pre-registered cycle 3, bootstrapped over 5 seeds. Matched-steps controls get the same training steps; matched-total controls also get the discovery simulations as extra training. With 5 seeds an exact two-sided Wilcoxon test cannot go below p = 0.0625, so the intervals and win counts carry the evidence. The website also shows each seed's cycle selected on the validation split: it leads to the same conclusions, and for Double DQN it additionally beats matched-steps DR on OOD success ({pp(fdc.get('double_dqn', {}).get('selected', {}).get('fd_vs_xdr_steps', {}).get('ood', {}).get('diff'))} pp).
 
-Controls warm-start from the same base policy with the same training steps (matched A) or with discovery simulations added (matched B).
+**Double DQN**
+
+{fd_table('double_dqn')}
+
+**PPO**
+
+{fd_table('ppo')}
+
+## Adaptive policy routing
+
+A router watches the first 25 steps of an episode (flown by a fallback policy) and picks one of 12 trained policies from observable context only. Offline comparison on {D.get('routing', {}).get('offline', {}).get('n_eval', '—')} router-eval scenarios on which every candidate was flown (paired):
+
+{router_table()}
 
 ## Training efficiency
 
@@ -254,6 +299,9 @@ python scripts/build_site_data.py && python scripts/make_readme.py
 - Two environments cannot establish universal generalisation.
 - Delay, dropout and sensor-noise models are idealised wrappers; gravity, wind, engine efficiency and friction use exact simulator parameters.
 - CMA-ES with restarts found no confirmed failures within budget in this space; this is under investigation and reported as observed.
+- Domain randomisation with the hyperparameters tuned for standard training degrades Double DQN's nominal success sharply; part of the failure-driven advantage over the DR controls for Double DQN reflects that weakness of DR for this agent, not only a strength of failure-driven training.
+- Five seeds per retraining arm; differences of a few points are within noise.
+- The closed-loop router comparison stored only aggregate outcomes, so its interval is a conservative unpaired approximation.
 - The website's replays are recorded Python episodes; it does not claim browser physics reproduces Gymnasium scores.
 
 ## Author

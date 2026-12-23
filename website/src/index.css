@@ -60,3 +60,13 @@ select { background: var(--elev); color: var(--text); border: 1px solid var(--li
 select { max-width: 100%; text-overflow: ellipsis; }
 main, .panel, .grid > * { min-width: 0; }
 @media (max-width: 600px) { .wrap { padding: 0 16px; } .section { padding: 48px 0; } .kpi .v { font-size: 22px; } }
+
+/* segmented toggles and signed deltas (RQ4/RQ5 tables) */
+.seg { display: inline-flex; border: 1px solid var(--line2); border-radius: 8px; overflow: hidden; flex-wrap: wrap; }
+.seg button { font: 500 13px var(--font-body); padding: 8px 12px; background: var(--elev); color: var(--muted); border: 0; border-right: 1px solid var(--line2); cursor: pointer; }
+.seg button:last-child { border-right: 0; }
+.seg button.on { background: #0f2a36; color: var(--cyan); }
+.seg button:focus-visible { outline: 2px solid var(--amber); outline-offset: -2px; }
+.delta { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.delta.pos { color: var(--ok); } .delta.neg { color: var(--bad); }
+details summary { cursor: pointer; color: var(--muted); font-size: 14px; }

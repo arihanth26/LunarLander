@@ -156,6 +156,7 @@ class Controller:
         self.prefix = self.cfg["prefix"]
         self.lock = root / "q" / "controller.json"
         self.jid = os.environ.get("SLURM_JOB_ID", f"local{os.getpid()}")
+        self.pending_seen: dict[str, float] = {}
 
     def _other_alive(self) -> bool:
         d = self.q.read(self.lock)
@@ -211,6 +212,39 @@ class Controller:
             w = live.get(j.get("id", ""))
             gpu_capacity += w.get("gpu_share", 4) if w else cfg["gpu_share"]
         free: dict[str, int] | None = None
+        # swap: our own GPU jobs stuck behind other users' priority for >5 min while an allowed
+        # type has a slot free right now -> cancel the stuck (never-started) job; the loop below
+        # resubmits on the free type.  Only our own PENDING jobs are touched.
+        now = time.time()
+        for j in gpu_jobs:
+            if j["state"] == "PENDING":
+                self.pending_seen.setdefault(j["id"], now)
+        stuck = [j for j in gpu_jobs if j["state"] == "PENDING" and now - self.pending_seen.get(j["id"], now) > 300
+                 and any(r in j.get("reason", "") for r in ("Priority", "Resources", "ReqNodeNotAvail"))]
+        if stuck and gpu_demand > 0:
+            try:
+                free = free_gpus(cfg.get("gpu_cpus_by_type", cfg["gpu_cpus"]), cfg["mem_per_cpu_gb"])
+            except Exception as e:
+                self.q.log("free_gpus_error", err=str(e)[:200])
+                free = None
+            for j in stuck if free is not None else []:
+                m = re.search(r"gpu:([\w]+):", j["gres"])
+                if m and free.get(m.group(1), 0) > 0 and now - self.pending_seen[j["id"]] < 900:
+                    continue  # its own type shows room; give it up to 15 min (higher-priority jobs may hold it)
+                if not any(free.get(t, 0) > 0 for t in cfg["gpu_types"]):
+                    break
+                try:
+                    sh(["scancel", j["id"]])
+                except Exception as e:
+                    self.q.log("swap_cancel_error", jid=j["id"], err=str(e)[:200])
+                    continue
+                self.q.log("swap_stuck_gpu_job", jid=j["id"], type=m.group(1) if m else "?")
+                gpu_jobs.remove(j)
+                workers.remove(j)
+                pending_gpu -= 1
+                gpu_capacity -= cfg["gpu_share"]
+                budget += j["limit_min"]
+                total_jobs -= 1
         while (gpu_demand > gpu_capacity and pending_gpu < cfg.get("max_pending_gpu", 2)
                and total_jobs < cap and len(gpu_jobs) < cfg["max_gpu_workers"]):
             minutes = int(min(cfg["gpu_walltime_min"], budget))

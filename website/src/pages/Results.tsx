@@ -84,6 +84,54 @@ function Sweeps({ r }: { r: R }) {
   )
 }
 
+const ROUTER: Record<string, string> = {
+  random: 'Random choice', best_fixed: 'Best single policy (chosen on router-train)', rules: 'Hand-written rules',
+  logreg: 'Logistic regression', gbt: 'Gradient-boosted trees', mlp_sklearn: 'MLP (scikit-learn)', router_mlp: 'Router MLP (PyTorch → ONNX)',
+  linucb: 'LinUCB bandit', privileged_oracle: 'Privileged oracle (sees hidden parameters)', retrospective_oracle: 'Retrospective oracle (upper bound)',
+  fallback: 'Fallback policy only', episode_router: 'Episode-level router', online_router: 'Online switching router',
+}
+const candName = (k: string) => {
+  const p = k.split('/') // main/lunar/algo/strategy/sN  or fd/lunar/algo/variant/sN/cK
+  const algo = p[2] === 'ppo' ? 'PPO' : p[2] === 'double_dqn' ? 'Double DQN' : p[2]
+  const st = p[0] === 'fd' ? `failure-driven ${p[5]}` : (STRATEGY_NAMES[p[3]] ?? p[3])
+  return `${algo} · ${st}`
+}
+const sd = (v: number) => `${v >= 0 ? '+' : '−'}${Math.abs(100 * v).toFixed(1)} pp`
+
+function Routing({ r }: { r: R }) {
+  const off = r.routing?.offline
+  const cl = r.routing?.closed_loop
+  if (!off && !cl) return null
+  return (
+    <div className="panel">
+      <h3>Adaptive policy routing (RQ5)</h3>
+      <p className="note" style={{ margin: '4px 0 12px' }}>
+        A router watches the first 25 steps of an episode (flown by a fallback policy) and picks one of {off?.candidates.length ?? 12} trained policies using observable context only: sensor jitter, stale-reading rate, dynamics residuals and an actuation-lag estimate.
+        Routers are trained on {off?.n_train.toLocaleString()} router-train scenarios and scored on {off?.n_eval.toLocaleString()} disjoint router-eval scenarios, where every candidate was flown on every scenario, so the comparison is paired.
+      </p>
+      {off && <div className="table-wrap"><table><thead><tr><th>Selector</th><th>Success</th><th>Worst group</th><th>Δ vs best single policy (95% CI)</th><th>Decision latency</th></tr></thead>
+        <tbody>{Object.entries(off.table).map(([k, v]) => { const d = typeof v.delta_vs_best_fixed === 'number' ? v.delta_vs_best_fixed : 0; const ci = v.delta_ci95
+          const cls = ci && ci[0] > 0 ? 'pos' : ci && ci[1] < 0 ? 'neg' : ''
+          return <tr key={k}><td>{ROUTER[k] ?? k}</td><td className="num">{pct(v.success, 1)}</td><td className="num">{pct(v.worst_group, 1)}</td>
+            <td className="num">{k === 'best_fixed' ? 'reference' : <span className={`delta ${cls}`}>{sd(d)}{ci && <span className="ci">{sd(ci[0])} to {sd(ci[1])}</span>}</span>}</td>
+            <td className="num">{v.latency_ms != null ? `${v.latency_ms.toFixed(2)} ms` : '—'}</td></tr> })}</tbody></table></div>}
+      {cl && <>
+        <h3 style={{ marginTop: 18 }}>Closed loop: router actually flying the episodes</h3>
+        <div className="table-wrap" style={{ marginTop: 8 }}><table><thead><tr><th>Mode</th><th>Episodes</th><th>Success</th><th>Worst group</th><th>Δ vs best single policy (95% CI)</th><th>Switches / episode</th><th>Latency p50</th></tr></thead>
+          <tbody>{Object.entries(cl).map(([k, v]) => { const d = Array.isArray(v.delta_vs_best_fixed) ? v.delta_vs_best_fixed : null
+            const cls = d && d[1] > 0 ? 'pos' : d && d[2] < 0 ? 'neg' : ''
+            return <tr key={k}><td>{ROUTER[k] ?? k}</td><td className="num">{v.n}</td><td className="num">{pct(v.success, 1)}</td><td className="num">{pct(v.worst_group, 1)}</td>
+              <td className="num">{d ? <span className={`delta ${cls}`}>{sd(d[0])}<span className="ci">{sd(d[1])} to {sd(d[2])}</span></span> : 'reference'}</td>
+              <td className="num">{v.switches_mean?.toFixed(2) ?? '—'}</td><td className="num">{v.latency_ms_p50 != null ? `${v.latency_ms_p50.toFixed(2)} ms` : '—'}</td></tr> })}</tbody></table></div>
+        <p className="note" style={{ marginTop: 8 }}>Closed-loop intervals use a conservative unpaired normal approximation, because per-episode outcomes were not saved for this run. Closed-loop latency includes feature extraction.</p>
+      </>}
+      {off && <details style={{ marginTop: 12 }}><summary>Candidate policies</summary>
+        <div className="table-wrap" style={{ marginTop: 8 }}><table><thead><tr><th>#</th><th>Policy</th><th>Router-eval success when used everywhere</th></tr></thead>
+          <tbody>{off.candidates.map((c, i) => <tr key={c}><td className="num">{i}</td><td>{candName(c)}{i === off.best_fixed ? ' (best single policy)' : ''}</td><td className="num">{pct(off.per_candidate_eval_success?.[i], 1)}</td></tr>)}</tbody></table></div></details>}
+    </div>
+  )
+}
+
 export default function Results() {
   const { data: r, error } = useData<R>('results.json')
   const [algo, setAlgo] = useState('ppo')
@@ -126,6 +174,7 @@ export default function Results() {
             <div className="panel" key={a + 'size'}><h3>Network size — {r.algorithms.lunar[a]?.name ?? a}</h3>
               <BarCI rows={Object.entries(d).sort((x, y) => parseInt(x[0]) - parseInt(y[0])).map(([k, v]) => ({ label: k, value: v.success?.[0] ?? 0, lo: v.success?.[1], hi: v.success?.[2], color: '#42D392', note: `n=${v.n_seeds}` }))} /></div>))}
         </div>
+        <Routing r={r} />
         <div className="panel">
           <h3>Throughput benchmark (RQ7, Wave 1)</h3>
           <p className="note" style={{ margin: '4px 0 12px' }}>Environment steps per second per learner, measured on PACE ICE. Small policy networks are latency-bound: a CPU core beats a datacenter GPU per learner, while several learners can share one GPU with linear aggregate scaling.</p>
