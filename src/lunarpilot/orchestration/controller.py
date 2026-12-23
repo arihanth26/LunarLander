@@ -30,7 +30,7 @@ from lunarpilot.orchestration.queue import Queue
 PKG = (__package__ or "lunarpilot.orchestration").rsplit(".", 1)[0]  # top-level package (survives renaming)
 
 # fastest first (small-network RL is latency bound; host CPU speed matters too)
-GPU_RANK = ["h200", "h100", "a100", "l40s", "rtx_pro_6000_blackwell", "a40", "rtx_6000", "v100"]
+GPU_RANK = ["h200", "h100", "a100", "l40s", "rtx_pro_6000_blackwell", "a40", "rtx_6000", "v100", "mi210", "r9700"]
 GPU_PARTITION = {"rtx_pro_6000_blackwell": "ice-bw-gpu"}
 
 
@@ -278,7 +278,7 @@ class Controller:
                     self.q.log("free_gpus_error", err=str(e)[:200])
                     break
             # only types that can start now; prefer more cores per GPU for CPU work
-            by_cores = sorted((t for t in cfg["gpu_types"] if free.get(t, 0) > 0),
+            by_cores = sorted((t for t in cfg.get("spill_types", cfg["gpu_types"]) if free.get(t, 0) > 0),
                               key=lambda t: (-cfg.get("gpu_cpus_by_type", {}).get(t, 8), GPU_RANK.index(t)))
             if not by_cores:
                 break
@@ -287,12 +287,12 @@ class Controller:
             ncpu = cfg.get("gpu_cpus_by_type", {}).get(typ, cfg["gpu_cpus"])
             jid = submit(worker_script(self.root, cfg, f"{self.prefix}g{GPU_RANK.index(typ)}",
                                        GPU_PARTITION.get(typ, cfg["gpu_partition"]), ncpu, minutes, f"gpu:{typ}:1",
-                                       cfg["gpu_share"]))
+                                       0 if typ in cfg.get("cpu_only_gpu_types", []) else cfg["gpu_share"]))
             submitted.append({"jid": jid, "type": typ, "minutes": minutes, "reason": "cpu-spillover"})
             self.q.log("submit_gpu_worker", jid=jid, type=typ, minutes=minutes, reason="cpu-spillover")
             gpu_jobs.append({"state": "PENDING", "limit_min": minutes, "left_min": minutes, "gres": "gpu"})
             budget -= minutes
-            cpu_capacity += ncpu - 1 - cfg["gpu_share"]
+            cpu_capacity += ncpu - 1
             pending_gpu += 1
             total_jobs += 1
         return {"jobs": jobs, "submitted": submitted, "gpu_demand": gpu_demand, "cpu_demand": cpu_demand,
