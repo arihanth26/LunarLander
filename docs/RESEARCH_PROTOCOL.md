@@ -159,3 +159,14 @@ hyperparameters, so no strategy gets extra tuning.
 - *Reporting:* the original analysis is kept and reported unchanged; the amended analysis is
   reported next to it whatever its outcome. The failure-driven retraining cycles (RQ4) keep
   their original searches, so RQ4 results are unaffected.
+
+**A2 (2026-12-24 IST): BipedalWalker SAC tuning-space defect.**
+- *Observed:* the SAC search space varied `train_freq` over {1, 8, 64} while `gradient_steps`
+  stayed at its default of 64. Trials with `train_freq` 1 or 8 therefore ran 64 or 8
+  gradient updates per environment step instead of one, at about 1 and 7 steps/s against about 88.
+  Five such trials had run for about 24 hours without completing 180,000 steps.
+- *Change:* the 9 affected trials are re-run with `gradient_steps = train_freq` (one update
+  per environment step, as intended and as in the reference configuration), with the same
+  sampled values and seeds. The originals are retired, not counted as failures, and are not used
+  for promotion or selection. The study keeps its declared 12 trials and 4 promotions. TD3 and
+  PPO spaces were not affected.

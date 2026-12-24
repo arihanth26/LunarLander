@@ -47,7 +47,7 @@ def collect(q: Queue) -> dict:
     for state in ("pending", "claimed", "done", "failed"):
         for p in (q.q / state).glob("*.json"):
             t = q.read(p)
-            if t:
+            if t and not t.get("superseded"):  # retired by a protocol amendment, not a failure
                 t["_state"] = state
                 tasks.append(t)
     done_ids = {t["id"] for t in tasks if t["_state"] == "done"}

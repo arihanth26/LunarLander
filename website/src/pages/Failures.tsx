@@ -38,8 +38,9 @@ export default function Failures() {
   const { data: r } = useData<Results>('results.json')
   const { data: rep } = useData<Replays>('replays.json')
   const [target, setTarget] = useState(0)
+  const [obj, setObj] = useState<'regret' | 'severity'>('regret')
   if (!r) return <div className="wrap" style={{ padding: 60 }}><p>Loading…</p></div>
-  const s = r.search
+  const s = (obj === 'regret' && r.search_regret ? r.search_regret : r.search)
   const methods = Object.keys(METHOD).filter((m) => s[m])
   const metric = (m: string, f: string) => (s[m][f] as CI)
   const reg = r.registries[target]
@@ -51,6 +52,15 @@ export default function Failures() {
         <h1 style={{ fontSize: 'clamp(1.8rem,3.4vw,2.6rem)' }}>Find a scenario that breaks this agent</h1>
         <p>Scenarios are points in an eight-dimensional disturbance space. Five search methods get the same simulation budget (1,200 episodes per search). Candidate failures are deduplicated, re-tested on 20 fresh seeds, and counted only if a reference robust policy can still land in that scenario — so impossible conditions are reported separately instead of inflating the score.</p>
       </div>
+      {r.search_regret && <div className="panel" style={{ marginBottom: 16 }}>
+        <div className="seg" role="group" aria-label="Search objective" style={{ marginBottom: 10 }}>
+          <button className={obj === 'regret' ? 'on' : ''} onClick={() => setObj('regret')}>Solvability-aware objective (amendment A1)</button>
+          <button className={obj === 'severity' ? 'on' : ''} onClick={() => setObj('severity')}>Original severity objective (pre-registered)</button>
+        </div>
+        <p className="note">{obj === 'regret'
+          ? 'Each candidate scores how much worse the target does than a reference policy flown on the same scenarios and seeds; reference episodes count against the same 1,200-simulation budget. Under this objective every method finds 4–30× more confirmed solvable failures, and no guided method beats uniform random search by the pre-registered 1.5× margin.'
+          : 'As pre-registered: candidates score by severity alone. Almost every scenario in this space fails screening, and the 20 most severe per search are nearly all unsolvable even for the reference policies, so the metric penalises methods that optimise severity well (CMA-ES scores zero). Kept unchanged for transparency; see the protocol amendment.'}</p>
+      </div>}
       <div className="grid g3" style={{ marginBottom: 22 }}>
         <div className="panel"><h3>Confirmed failures / 1,000 sims</h3><div style={{ marginTop: 12 }}><BarCI max={Math.max(0.01, ...methods.map((m) => metric(m, 'confirmed_per_1000_sims')?.[2] ?? 0))} format={(v) => v.toFixed(2)}
           rows={methods.map((m) => ({ label: METHOD[m], value: metric(m, 'confirmed_per_1000_sims')?.[0] ?? 0, lo: metric(m, 'confirmed_per_1000_sims')?.[1], hi: metric(m, 'confirmed_per_1000_sims')?.[2], color: '#FF647C', note: `n=${s[m].n}` }))} /></div></div>

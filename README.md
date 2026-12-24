@@ -6,7 +6,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-3776AB) ![PyTorch](https://img.shields.io/badge/PyTorch-2.7-EE4C2C) ![Gymnasium](https://img.shields.io/badge/Gymnasium-1.1.1-0081A5) ![Status](https://img.shields.io/badge/experiments-in%20progress-FFAD55)
 
-> **Status (2026-12-23 14:47 IST):** experiments are still running on Georgia Tech's PACE ICE cluster. Every number below is generated from completed runs by `scripts/make_readme.py`; LunarLander retraining and routing are complete; BipedalWalker results will be added as they finish.
+> **Status (2026-12-24 15:41 IST):** experiments are still running on Georgia Tech's PACE ICE cluster. Every number below is generated from completed runs by `scripts/make_readme.py`; LunarLander retraining and routing are complete; BipedalWalker results will be added as they finish.
 
 ## Demonstration
 
@@ -24,7 +24,7 @@ A landing counts as successful only when the simulator reports the craft at rest
 
 1. **PPO is the most reliable algorithm tested:** 95% nominal and 49% out-of-distribution success over 10 seeds. The Stable-Baselines3 reference reaches 97% / 47%, independently validating the original implementation.
 2. **Domain randomisation trades nominal for robust performance; curriculum + randomisation avoids the trade-off:** PPO OOD success rises from 49% to 55% with randomisation (nominal 95% → 89%), while curriculum + randomisation reaches 55% OOD at 95% nominal.
-3. **Guided search finds confirmed failures that uniform search misses:** at equal budgets TPE confirms 0.47 unique, solvable failures per 1,000 simulations; uniform random search confirmed 0.00. CMA-ES underperformed in this setting (see Limitations).
+3. **With a fair objective, guided failure search does not beat random search.** The pre-registered severity objective mostly surfaced *impossible* scenarios (even robust reference policies fail there), so it scored CMA-ES at zero. Under the documented amendment that scores how much worse the target does than a reference policy, every method finds 4–30× more confirmed solvable failures: CEM 2.26, CMA-ES 2.22, LHS 2.05, uniform random 1.84 and TPE 1.01 per 1,000 simulations. No guided method reaches the pre-registered 1.5× advantage over random, so the RQ3 hypothesis is **not supported**; CEM finds its first confirmed failure soonest.
 4. **Failure-driven retraining helps the value-based agent but not PPO.** Paired over 5 seeds at the pre-registered cycle 3, failure-driven Double DQN beats matched extra standard training by +20.3 (+12.3 to +27.9) pp OOD (5/5 seeds), at a nominal cost of −23.2 (−31.8 to −11.0) pp. Against matched DR its OOD success is level (+4.0 (−7.7 to +15.7) pp) while nominal success is +19.6 (−4.6 to +44.6) pp higher. For PPO it beats extra standard training (+5.5 (+3.3 to +7.7) pp) but trails matched DR (−3.2 (−5.5 to −1.5) pp). The RQ4 hypothesis (beat both standard and DR controls) is therefore **not supported** as stated; failure-driven training is a nominal-preserving alternative to DR for the value-based agent.
 5. **A context router beats the best single policy offline, not yet in closed loop.** Choosing among 12 policies from 25 steps of observable context, the router MLP gains +5.7 (+2.3 to +9.2) pp at 0.10 ms per decision. Flying the episodes itself, the episode-level router is ahead by +3.3 (−4.2 to +10.9) pp on 300 episodes, within noise, and online switching does not help.
 6. **Small policy networks are latency-bound:** one CPU core trains a DQN learner ~3× faster than a datacenter GPU per learner, which shaped the cluster strategy (see [Training efficiency](#training-efficiency)).
@@ -109,13 +109,25 @@ Same tuned hyperparameters and training budget for every strategy (PPO):
 
 Eight-dimensional disturbance space, 1,200 simulations per search; candidates are screened on 4 episodes, deduplicated, confirmed on 20 fresh seeds and counted only if a reference robust policy can still land (impossible scenarios are reported separately).
 
-| Method | Searches | Confirmed solvable failures / 1,000 sims | Screening failures / 1,000 sims | Sims to first confirmed failure |
+**Amended analysis (solvability-aware objective, [amendment A1](docs/RESEARCH_PROTOCOL.md#amendments))**
+
+| Method | Searches | Confirmed solvable failures / 1,000 sims (95% CI) | Confirmed but unsolvable (per search) | Sims to first confirmed failure |
 |---|---|---|---|---|
-| TPE | 34 | 0.47 | 248.0 | 52 |
-| CMA-ES | 34 | 0.00 | 246.9 | none found |
-| Cross-entropy method | 24 | 0.17 | 248.1 | 41 |
-| Latin hypercube | 24 | 0.07 | 228.2 | 318 |
-| Uniform random | 24 | 0.00 | 227.3 | none found |
+| TPE | 24 | 1.01 (0.62–1.42) | 18.6 | 407 |
+| CMA-ES | 24 | 2.22 (1.42–3.12) | 16.5 | 448 |
+| Cross-entropy method | 24 | 2.26 (1.77–2.81) | 16.2 | 151 |
+| Latin hypercube | 24 | 2.05 (1.46–2.67) | 17.0 | 357 |
+| Uniform random | 24 | 1.84 (1.28–2.40) | 17.5 | 253 |
+
+**Original pre-registered analysis (severity objective)**
+
+| Method | Searches | Confirmed solvable failures / 1,000 sims (95% CI) | Confirmed but unsolvable (per search) | Sims to first confirmed failure |
+|---|---|---|---|---|
+| TPE | 34 | 0.47 (0.20–0.81) | 19.6 | 52 |
+| CMA-ES | 34 | 0.00 (0.00–0.00) | 20.0 | none found |
+| Cross-entropy method | 24 | 0.17 (0.03–0.35) | 19.8 | 41 |
+| Latin hypercube | 24 | 0.07 (0.00–0.17) | 19.9 | 318 |
+| Uniform random | 24 | 0.00 (0.00–0.00) | 20.0 | none found |
 
 ## Failure-driven retraining
 
@@ -174,7 +186,7 @@ A router watches the first 25 steps of an episode (flown by a fallback policy) a
 
 ## HPC experimentation
 
-Experiments run on **Georgia Tech PACE ICE** through a self-managing pipeline: a file-based task queue, packing workers inside Slurm allocations, and a small controller job that plans dependent experiments from completed results (e.g. tuned hyperparameters → 10-seed benchmarks → failure search → retraining cycles), keeps the queue filled within the account's QOS limits (concurrent GPU-minutes, submitted jobs), prefers the fastest free GPU type, and checkpoints every task before its walltime so it resumes in a later allocation. So far: **2,920 tasks** — 725 training runs, 177 tuning trials, 390,040 evaluation episodes, 213 task-hours.
+Experiments run on **Georgia Tech PACE ICE** through a self-managing pipeline: a file-based task queue, packing workers inside Slurm allocations, and a small controller job that plans dependent experiments from completed results (e.g. tuned hyperparameters → 10-seed benchmarks → failure search → retraining cycles), keeps the queue filled within the account's QOS limits (concurrent GPU-minutes, submitted jobs), prefers the fastest free GPU type, and checkpoints every task before its walltime so it resumes in a later allocation. So far: **3,060 tasks** — 733 training runs, 185 tuning trials, 390,040 evaluation episodes, 321 task-hours.
 
 ```mermaid
 flowchart LR
@@ -236,7 +248,8 @@ python scripts/build_site_data.py && python scripts/make_readme.py
 - Results are interim; seeds still training are excluded, and some cells have few seeds.
 - Two environments cannot establish universal generalisation.
 - Delay, dropout and sensor-noise models are idealised wrappers; gravity, wind, engine efficiency and friction use exact simulator parameters.
-- CMA-ES with restarts found no confirmed failures within budget in this space; this is under investigation and reported as observed.
+- The pre-registered failure-search objective rewarded severity alone and mostly found unsolvable scenarios; both the original and the amended (solvability-aware) analyses are reported.
+- The BipedalWalker SAC tuning space had a defect (update ratio varied with `train_freq`); the 9 affected trials were re-run as documented in amendment A2.
 - Domain randomisation with the hyperparameters tuned for standard training degrades Double DQN's nominal success sharply; part of the failure-driven advantage over the DR controls for Double DQN reflects that weakness of DR for this agent, not only a strength of failure-driven training.
 - Five seeds per retraining arm; differences of a few points are within noise.
 - The closed-loop router comparison stored only aggregate outcomes, so its interval is a conservative unpaired approximation.

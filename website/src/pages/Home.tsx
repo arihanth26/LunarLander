@@ -38,9 +38,9 @@ export default function Home() {
   const best = ranked[0]
   const ppoS = r?.strategies.ppo
   const drGain = ppoS?.dr?.ood && ppoS?.standard?.ood ? ppoS.dr.ood[0] - ppoS.standard.ood[0] : null
-  const search = r?.search ?? {}
-  const bestSearch = Object.entries(search).sort((a, b) => ((b[1].confirmed_per_1000_sims as number[] | null)?.[0] ?? 0) - ((a[1].confirmed_per_1000_sims as number[] | null)?.[0] ?? 0))[0]
   const tel = rep?.replays.hero[0]
+  const sr = r?.search_regret
+  const cpk = (v?: Record<string, unknown>) => ((v?.confirmed_per_1000_sims as number[] | null)?.[0])?.toFixed(2) ?? '—'
   const fdOf = (a: string) => {
     const f = r?.fd_compare?.[a]?.fixed
     if (!f) return null
@@ -118,7 +118,8 @@ export default function Home() {
               <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                 {best && <div><h3>{best[1].name} is the most reliable algorithm tested</h3><p>{pct(best[1].g_nominal?.[0])} nominal and {pct(best[1].ood?.[0])} out-of-distribution success; the Stable-Baselines3 reference implementation reaches {pct(lunar.sb3_ppo?.g_nominal?.[0])} / {pct(lunar.sb3_ppo?.ood?.[0])}, which cross-validates the original implementation.</p></div>}
                 {drGain != null && <div><h3>Domain randomisation buys {Math.round(drGain * 100)} points of OOD success</h3><p>For PPO, OOD success moves from {pct(ppoS!.standard.ood![0])} to {pct(ppoS!.dr.ood![0])}; curriculum + randomisation reaches {pct(ppoS!.curriculum_dr?.ood?.[0])} while keeping nominal success at {pct(ppoS!.curriculum_dr?.g_nominal?.[0])}.</p></div>}
-                {bestSearch && <div><h3>Guided search finds confirmed failures; uniform search mostly does not</h3><p>At equal simulation budgets, {bestSearch[0].toUpperCase()} confirms {(bestSearch[1].confirmed_per_1000_sims as number[])[0].toFixed(2)} unique solvable failures per 1,000 simulations. See the Failure Lab for every method, including the ones that found none.</p></div>}
+                {sr && <div><h3>With a fair objective, guided search does not beat random search</h3><p>
+                  Scoring candidates by how much worse the target does than a reference policy, CEM confirms {cpk(sr.cem)} solvable failures per 1,000 simulations, CMA-ES {cpk(sr.cmaes)}, uniform random {cpk(sr.random)} and TPE {cpk(sr.tpe)}: no guided method reaches the pre-registered 1.5× advantage over random. Under the original severity-only objective most confirmed failures were impossible scenarios, and CMA-ES scored zero; both analyses are in the Failure Lab.</p></div>}
                 {fdPpo && fdDqn && <div><h3>Failure-driven retraining helps the value-based agent, not PPO</h3><p>
                   Paired over 5 seeds at the pre-registered cycle 3: for Double DQN, failure-driven retraining beats matched extra standard training by {pp(fdDqn.xstd_steps?.ood.diff?.[0])} OOD ({fdDqn.xstd_steps?.ood.wins}/{fdDqn.xstd_steps?.ood.n} seeds), at a nominal cost of {pp(fdDqn.xstd_steps?.nominal.diff?.[0])}. Against matched DR its OOD success is level ({pp(fdDqn.xdr_steps?.ood.diff?.[0])}, interval includes zero) while nominal success is {pp(fdDqn.xdr_steps?.nominal.diff?.[0])} higher, because DR training degrades this agent's nominal flying.
                   For PPO it beats extra standard training ({pp(fdPpo.xstd_steps?.ood.diff?.[0])}) but trails matched DR ({pp(fdPpo.xdr_steps?.ood.diff?.[0])}).</p></div>}

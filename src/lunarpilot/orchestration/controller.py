@@ -158,6 +158,19 @@ class Controller:
         self.jid = os.environ.get("SLURM_JOB_ID", f"local{os.getpid()}")
         self.pending_seen: dict[str, float] = {}
 
+    def _older_controller_running(self) -> bool | None:
+        """Leader rule: the RUNNING controller job with the smallest job id leads; any newer one
+        defers.  (Heartbeat files alone let a planned successor and an emergency standby start
+        together at a hand-over, doubling the controllers each time.)  None = scheduler unreachable."""
+        if not self.jid.isdigit():
+            return False
+        try:
+            jobs = my_jobs(self.prefix)
+        except Exception:
+            return None
+        return any(j["name"] == f"{self.prefix}c" and j["state"] == "RUNNING" and j["id"].isdigit()
+                   and int(j["id"]) < int(self.jid) for j in jobs)
+
     def _other_alive(self) -> bool:
         d = self.q.read(self.lock)
         return bool(d and d.get("jid") != self.jid and not d.get("exited") and time.time() - d.get("t", 0) < 180)
@@ -207,10 +220,25 @@ class Controller:
             w = self.q.read(p)
             if w and not w.get("exited") and time.time() - w.get("t", 0) < 300:
                 live[p.stem] = w
+        # capacity = slots that can take new work: free slots of live workers with > 20 min left
+        # (not their total slots: busy slots do not serve the eligible backlog), full share for
+        # jobs not yet reporting, nothing for workers that have exited or are about to end
+        now0 = time.time()
+        exited = set()
+        for p in (self.q.q / "workers").glob("*.json"):
+            w = self.q.read(p)
+            if w and w.get("exited"):
+                exited.add(p.stem)
+
+        def spare(j: dict, field: str, full: int) -> int:
+            w = live.get(j.get("id", ""))
+            if w:
+                return int(w.get(field, 0) or 0) if w.get("end", 0) - now0 > 20 * 60 else 0
+            return 0 if j.get("id") in exited else full
+
         gpu_capacity = 0
         for j in gpu_jobs:
-            w = live.get(j.get("id", ""))
-            gpu_capacity += w.get("gpu_share", 4) if w else cfg["gpu_share"]
+            gpu_capacity += spare(j, "gpu_free", cfg["gpu_share"])
         free: dict[str, int] | None = None
         # swap: our own GPU jobs stuck behind other users' priority for >5 min while an allowed
         # type has a slot free right now -> cancel the stuck (never-started) job; the loop below
@@ -281,11 +309,10 @@ class Controller:
         # --- CPU workers
         cpu_capacity = 0
         for j in cpu_jobs + gpu_jobs:
-            w = live.get(j.get("id", ""))
-            if w:
-                cpu_capacity += max(0, w.get("cpus", 7) - (w.get("gpu_share", 0) or 0))
-            else:
-                cpu_capacity += cfg["cpu_worker_cpus"] - 1 if j in cpu_jobs else 8
+            if j in cpu_jobs:
+                cpu_capacity += spare(j, "free_cpus", cfg["cpu_worker_cpus"] - 1)
+            else:  # keep cores for the GPU worker's free GPU slots
+                cpu_capacity += max(0, spare(j, "free_cpus", 8) - spare(j, "gpu_free", cfg["gpu_share"]))
         pending_cpu = sum(1 for j in cpu_jobs if j["state"] == "PENDING")
         while (cpu_demand > cpu_capacity and len(cpu_jobs) < cfg["max_cpu_workers"] and total_jobs < cap
                and pending_cpu < cfg.get("max_pending_cpu", 4)):
@@ -339,7 +366,12 @@ class Controller:
         t_wait = time.time()
         while self._other_alive() and time.time() - t_wait < 600:
             time.sleep(20)
-        if self._other_alive():  # another controller is healthy: never run two
+        # an older controller job still running (e.g. we are its planned successor): give it up
+        # to 15 min to hand over, then defer to it for good
+        t_wait = time.time()
+        while self._older_controller_running() and time.time() - t_wait < 900:
+            time.sleep(20)
+        if self._other_alive() or self._older_controller_running():  # never run two
             self.q.log("controller_duplicate_exit", jid=self.jid)
             return 0
         if (self.root / "STOP").exists():  # paused: exit without queueing a standby (no chain)
@@ -358,6 +390,10 @@ class Controller:
 
         src_hash = digest()
         while time.time() < self.end - 10 * 60:
+            if self._older_controller_running():  # a duplicate slipped through: the older one leads
+                self.q.log("controller_duplicate_exit", jid=self.jid, phase="loop")
+                self._beat(exited=True)
+                return 0
             self._beat()
             try:  # redeployed controller code: restart in place (same Slurm allocation)
                 if digest() != src_hash:

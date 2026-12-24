@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
+import os
 
 from lunarpilot.orchestration.queue import Queue
 
@@ -166,6 +166,43 @@ def read_result(q: Queue, task_id: str) -> dict | None:
         return None
 
 
+def _utd_bug(env: str, algo: str, t: dict) -> bool:
+    """Amendment A2: the walker SAC space varied train_freq while gradient_steps stayed at the
+    default 64, so train_freq 1/8 meant 64/8 gradient updates per environment step (unintended,
+    ~1-7 steps/s).  Such trials are re-run as `t{i}r` with gradient_steps = train_freq."""
+    hp = t.get("spec", {}).get("hp", {})
+    return (algo == "sac" and env == "walker" and "gradient_steps" not in hp
+            and int(hp.get("train_freq", 64)) != 64)
+
+
+def _supersede(q: Queue, t: dict) -> None:
+    """Retire an original trial that is pending (not running): move it out of the active queue,
+    flagged so that status files do not count it as a failure.  Running ones are retired the
+    next time they return to the queue."""
+    src = q.path("pending", t["id"])
+    if not src.exists():
+        return
+    tmp = src.with_name(src.name + ".edit")
+    try:
+        os.rename(src, tmp)
+    except OSError:
+        return
+    d = json.loads(tmp.read_text())
+    d["superseded"] = "amendment A2: re-run as revised trial with gradient_steps = train_freq"
+    tmp.write_text(json.dumps(d, indent=1))
+    os.rename(tmp, q.path("failed", t["id"]))
+    q.log("superseded", id=t["id"], key=t.get("key"))
+
+
+def _revised_trial(q: Queue, t: dict, env: str, algo: str, full: int) -> dict:
+    key = t["key"] + "r"
+    hp = {**t["spec"]["hp"], "gradient_steps": int(t["spec"]["hp"]["train_freq"])}
+    return train_task(key, 2, f"hpo-{algo}", env, algo, t["spec"]["seed"], t["spec"]["steps"], hp=hp, priority=7,
+                      extra={"hpo_params": t["spec"]["hpo_params"],
+                             "eval_every": t["spec"].get("eval_every") or max(10_000, t["spec"]["steps"] // 8),
+                             "schedule_steps": full, "revises": t["key"]})
+
+
 def wave2(q: Queue) -> list[dict]:
     import optuna
 
@@ -183,6 +220,11 @@ def wave2(q: Queue) -> list[dict]:
                 or q.read(q.path("claimed", tid(f"hpo/{env}/{algo}/t{i}"))) or q.read(q.path("failed", tid(f"hpo/{env}/{algo}/t{i}")))
             if t is None:
                 break
+            if _utd_bug(env, algo, t):  # amendment A2: use the corrected re-run in its place
+                _supersede(q, t)
+                rt = _revised_trial(q, t, env, algo, full)
+                tasks.append(rt)
+                t = q.read(q.path("done", rt["id"])) or rt
             trials.append(t)
         in_flight = sum(1 for t in trials if t["id"] not in done)
         study = optuna.create_study(direction="maximize",
@@ -217,7 +259,7 @@ def wave2(q: Queue) -> list[dict]:
                 if v is not None:
                     scored.append((v, t))
             scored.sort(key=lambda x: -x[0])
-            for rank, (_, t) in enumerate(scored[:n_promote]):
+            for _, t in scored[:n_promote]:
                 key = f"hpo1/{env}/{algo}/{t['key'].rsplit('/', 1)[1]}"
                 tasks.append(train_task(key, 2, f"hpo-{algo}", env, algo, t["spec"]["seed"], full,
                                         hp=t["spec"]["hp"], priority=6, deps=[t["id"]],
@@ -231,12 +273,12 @@ def best_hp(q: Queue, env: str, algo: str) -> dict | None:
     """Selected configuration = highest validation score among rung-1 trials.
     Returns None until every promoted trial of the study is done."""
     space_name, n0, frac, n_promote = HPO_STUDIES[(env, algo)]
-    done = q.done_ids()
     best, best_v, seen = None, -1e9, 0
-    for i in range(n0):
-        t = q.read(q.path("done", tid(f"hpo1/{env}/{algo}/t{i}")))
+    names = [f"t{i}" for i in range(n0)] + [f"t{i}r" for i in range(n0)]  # r = amendment A2 re-run
+    for name in names:
+        t = q.read(q.path("done", tid(f"hpo1/{env}/{algo}/{name}")))
         if t is None:
-            if q.state_of(tid(f"hpo1/{env}/{algo}/t{i}")) is not None:
+            if q.state_of(tid(f"hpo1/{env}/{algo}/{name}")) is not None:
                 return None  # still running
             continue
         seen += 1

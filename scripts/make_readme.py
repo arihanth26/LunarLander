@@ -49,15 +49,16 @@ def strat_table(algo):
     return "\n".join(out)
 
 
-def search_table():
-    out = ["| Method | Searches | Confirmed solvable failures / 1,000 sims | Screening failures / 1,000 sims | Sims to first confirmed failure |",
+def search_table(key="search"):
+    out = ["| Method | Searches | Confirmed solvable failures / 1,000 sims (95% CI) | Confirmed but unsolvable (per search) | Sims to first confirmed failure |",
            "|---|---|---|---|---|"]
     for k, name in METHOD.items():
-        v = D["search"].get(k)
+        v = D.get(key, {}).get(k)
         if v:
             first = v.get("first_confirmed_sims")
-            out.append(f"| {name} | {v['n']} | {n(v.get('confirmed_per_1000_sims'), 2)} | {n(v.get('screen_failures_per_1000_sims'), 1)} | "
-                       f"{n(first) if first else 'none found'} |")
+            c = v.get("confirmed_per_1000_sims")
+            ci = f"{c[0]:.2f} ({c[1]:.2f}–{c[2]:.2f})" if c else "—"
+            out.append(f"| {name} | {v['n']} | {ci} | {n(v.get('confirmed_unsolvable'), 1)} | {n(first) if first else 'none found'} |")
     return "\n".join(out)
 
 
@@ -126,7 +127,7 @@ def main():
     fdq = {k[6:]: v for k, v in fdc.get("double_dqn", {}).get("fixed", {}).items() if k.startswith("fd_vs_")}
     rt = D.get("routing", {}).get("offline", {}).get("table", {})
     cl = D.get("routing", {}).get("closed_loop", {})
-    best_search = max(D["search"].items(), key=lambda kv: (kv[1].get("confirmed_per_1000_sims") or [0])[0])
+    cpk = lambda m: n(D.get('search_regret', {}).get(m, {}).get('confirmed_per_1000_sims'), 2)  # noqa: E731
     txt = f"""# LunarPilot
 
 **Failure-driven robust reinforcement learning and adaptive policy selection under environmental uncertainty.**
@@ -153,7 +154,7 @@ A landing counts as successful only when the simulator reports the craft at rest
 
 1. **PPO is the most reliable algorithm tested:** {p(ppo.get('g_nominal'))} nominal and {p(ppo.get('ood'))} out-of-distribution success over {ppo.get('n_seeds')} seeds. The Stable-Baselines3 reference reaches {p(sb3.get('g_nominal'))} / {p(sb3.get('ood'))}, independently validating the original implementation.
 2. **Domain randomisation trades nominal for robust performance; curriculum + randomisation avoids the trade-off:** PPO OOD success rises from {p(s.get('standard', {}).get('ood'))} to {p(s.get('dr', {}).get('ood'))} with randomisation (nominal {p(s.get('standard', {}).get('g_nominal'))} → {p(s.get('dr', {}).get('g_nominal'))}), while curriculum + randomisation reaches {p(s.get('curriculum_dr', {}).get('ood'))} OOD at {p(s.get('curriculum_dr', {}).get('g_nominal'))} nominal.
-3. **Guided search finds confirmed failures that uniform search misses:** at equal budgets {METHOD[best_search[0]]} confirms {n(best_search[1].get('confirmed_per_1000_sims'), 2)} unique, solvable failures per 1,000 simulations; uniform random search confirmed {n(D['search'].get('random', {}).get('confirmed_per_1000_sims'), 2)}. CMA-ES underperformed in this setting (see Limitations).
+3. **With a fair objective, guided failure search does not beat random search.** The pre-registered severity objective mostly surfaced *impossible* scenarios (even robust reference policies fail there), so it scored CMA-ES at zero. Under the documented amendment that scores how much worse the target does than a reference policy, every method finds 4–30× more confirmed solvable failures: CEM {cpk('cem')}, CMA-ES {cpk('cmaes')}, LHS {cpk('lhs')}, uniform random {cpk('random')} and TPE {cpk('tpe')} per 1,000 simulations. No guided method reaches the pre-registered 1.5× advantage over random, so the RQ3 hypothesis is **not supported**; CEM finds its first confirmed failure soonest.
 4. **Failure-driven retraining helps the value-based agent but not PPO.** Paired over 5 seeds at the pre-registered cycle 3, failure-driven Double DQN beats matched extra standard training by {pp(fdq.get('xstd_steps', {}).get('ood', {}).get('diff'))} pp OOD ({fdq.get('xstd_steps', {}).get('ood', {}).get('wins')}/5 seeds), at a nominal cost of {pp(fdq.get('xstd_steps', {}).get('nominal', {}).get('diff'))} pp. Against matched DR its OOD success is level ({pp(fdq.get('xdr_steps', {}).get('ood', {}).get('diff'))} pp) while nominal success is {pp(fdq.get('xdr_steps', {}).get('nominal', {}).get('diff'))} pp higher. For PPO it beats extra standard training ({pp(fdp.get('xstd_steps', {}).get('ood', {}).get('diff'))} pp) but trails matched DR ({pp(fdp.get('xdr_steps', {}).get('ood', {}).get('diff'))} pp). The RQ4 hypothesis (beat both standard and DR controls) is therefore **not supported** as stated; failure-driven training is a nominal-preserving alternative to DR for the value-based agent.
 5. **A context router beats the best single policy offline, not yet in closed loop.** Choosing among 12 policies from 25 steps of observable context, the router MLP gains {pp([rt.get('router_mlp', {}).get('delta_vs_best_fixed'), *rt.get('router_mlp', {}).get('delta_ci95', [0, 0])]) if rt.get('router_mlp') else '—'} pp at {rt.get('router_mlp', {}).get('latency_ms', 0):.2f} ms per decision. Flying the episodes itself, the episode-level router is ahead by {pp(cl.get('episode_router', {}).get('delta_vs_best_fixed'))} pp on 300 episodes, within noise, and online switching does not help.
 6. **Small policy networks are latency-bound:** one CPU core trains a DQN learner ~3× faster than a datacenter GPU per learner, which shaped the cluster strategy (see [Training efficiency](#training-efficiency)).
@@ -210,7 +211,13 @@ Same tuned hyperparameters and training budget for every strategy (PPO):
 
 Eight-dimensional disturbance space, 1,200 simulations per search; candidates are screened on 4 episodes, deduplicated, confirmed on 20 fresh seeds and counted only if a reference robust policy can still land (impossible scenarios are reported separately).
 
-{search_table()}
+**Amended analysis (solvability-aware objective, [amendment A1](docs/RESEARCH_PROTOCOL.md#amendments))**
+
+{search_table('search_regret')}
+
+**Original pre-registered analysis (severity objective)**
+
+{search_table('search')}
 
 ## Failure-driven retraining
 
@@ -298,7 +305,8 @@ python scripts/build_site_data.py && python scripts/make_readme.py
 - Results are interim; seeds still training are excluded, and some cells have few seeds.
 - Two environments cannot establish universal generalisation.
 - Delay, dropout and sensor-noise models are idealised wrappers; gravity, wind, engine efficiency and friction use exact simulator parameters.
-- CMA-ES with restarts found no confirmed failures within budget in this space; this is under investigation and reported as observed.
+- The pre-registered failure-search objective rewarded severity alone and mostly found unsolvable scenarios; both the original and the amended (solvability-aware) analyses are reported.
+- The BipedalWalker SAC tuning space had a defect (update ratio varied with `train_freq`); the 9 affected trials were re-run as documented in amendment A2.
 - Domain randomisation with the hyperparameters tuned for standard training degrades Double DQN's nominal success sharply; part of the failure-driven advantage over the DR controls for Double DQN reflects that weakness of DR for this agent, not only a strength of failure-driven training.
 - Five seeds per retraining arm; differences of a few points are within noise.
 - The closed-loop router comparison stored only aggregate outcomes, so its interval is a conservative unpaired approximation.

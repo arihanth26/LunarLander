@@ -22,6 +22,7 @@ export interface Results {
   sweeps: Record<string, Record<string, { x: number; mean: number; lo: number; hi: number }[]>>
   curves: Record<string, Curve[]>
   search: Record<string, Record<string, CI | number>>
+  search_regret?: Record<string, Record<string, CI | number>>
   registries: { target: string; n: number; clusters: number; cost: number; failures: Failure[] }[]
   failure_driven: Record<string, Record<string, Agg>>
   fd_compare: Record<string, FdCompare>
