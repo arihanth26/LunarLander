@@ -52,11 +52,38 @@ def main(spec_path: str) -> int:
     return main_task(json.loads(Path(spec_path).read_text()))
 
 
+SEED_FILES = ("ckpt.pt", "best.pt", "metrics.csv", "sb3_model.zip", "sb3_buffer.pkl", "sb3_meta.pt")
+
+
+def seed_from_parent(src: Path, out: Path) -> None:
+    """Seed a continuation run from its parent's files, once.
+
+    A file the run has re-saved since (newer than the parent's copy, which copy2 stamps with the
+    parent's mtime) is never overwritten.  SB3 runs write no ckpt.pt, so the earlier
+    ckpt.pt-only guard re-seeded them on every resume and discarded each allocation's progress.
+    """
+    import shutil
+
+    if (out / ".seeded").exists():
+        return
+    for name in SEED_FILES:
+        s, d = src / name, out / name
+        if s.exists() and not (d.exists() and d.stat().st_mtime > s.stat().st_mtime + 1):
+            shutil.copy2(s, d)
+    (out / ".seeded").touch()
+
+
 def main_task(spec: dict) -> int:
     Path(spec["out"]).mkdir(parents=True, exist_ok=True)
     Path(spec["out"], "spec.json").write_text(json.dumps(spec, indent=1))
     from lunarpilot.training.common import (
-        Deadline, RunContext, atomic_json, configure_threads, load_checkpoint, pick_device, seed_everything,
+        Deadline,
+        RunContext,
+        atomic_json,
+        configure_threads,
+        load_checkpoint,
+        pick_device,
+        seed_everything,
     )
 
     configure_threads(int(spec.get("threads", 1)))
@@ -72,13 +99,8 @@ def main_task(spec: dict) -> int:
         return 0
     seed = int(spec["seed"])
     seed_everything(seed)
-    if spec.get("resume_from") and not (out / "ckpt.pt").exists():
-        import shutil
-
-        src = Path(spec["resume_from"])
-        for name in ("ckpt.pt", "best.pt", "metrics.csv", "sb3_model.zip", "sb3_buffer.pkl", "sb3_meta.pt"):
-            if (src / name).exists():
-                shutil.copy2(src / name, out / name)
+    if spec.get("resume_from"):
+        seed_from_parent(Path(spec["resume_from"]), out)
     device = pick_device(spec.get("device", "cpu"))
     ctx = RunContext(out, spec, Deadline(spec.get("deadline")), device)
     env, algo, strategy = spec["env"], spec["algo"], spec.get("strategy", "standard")

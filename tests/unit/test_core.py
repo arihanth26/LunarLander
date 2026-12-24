@@ -251,3 +251,28 @@ def test_regret_search_counts_reference_sims_and_uses_difference():
     assert len(regret.trace) == 4 and regret.sims == 8  # half the candidates: ref sims counted
     for c in regret.trace:  # identical policies and seeds -> zero regret
         assert abs(c["f"]) < 1e-9 and c["f_target"] >= 0 and "ref_success" in c
+
+
+def test_continuation_seeds_once_and_keeps_newer_own_checkpoint(tmp_path):
+    import os
+
+    from lunarpilot.training.run import seed_from_parent
+
+    parent, run = tmp_path / "parent", tmp_path / "run"
+    parent.mkdir()
+    run.mkdir()
+    (parent / "sb3_model.zip").write_text("rung0")
+    (parent / "metrics.csv").write_text("step\n192000\n")
+    os.utime(parent / "sb3_model.zip", (1_000, 1_000))
+    seed_from_parent(parent, run)
+    assert (run / "sb3_model.zip").read_text() == "rung0"
+    # the run re-saves its own model (newer), then is resumed: progress must survive,
+    # also when the .seeded marker is missing (runs seeded by older code)
+    (run / "sb3_model.zip").write_text("own-530k")
+    (run / ".seeded").unlink()
+    seed_from_parent(parent, run)
+    assert (run / "sb3_model.zip").read_text() == "own-530k"
+    (run / "sb3_model.zip").write_text("own-600k")
+    os.utime(run / "sb3_model.zip", (500, 500))  # even if older, the marker stops a second seeding
+    seed_from_parent(parent, run)
+    assert (run / "sb3_model.zip").read_text() == "own-600k"

@@ -170,3 +170,20 @@ hyperparameters, so no strategy gets extra tuning.
   sampled values and seeds. The originals are retired, not counted as failures, and are not used
   for promotion or selection. The study keeps its declared 12 trials and 4 promotions. TD3 and
   PPO spaces were not affected.
+
+**D1 (2026-12-24 IST, deviation disclosed, no design change): resume defect in SB3 tuning continuations.**
+- *Observed:* a continuation run (rung 1 of successive halving) is seeded from its rung-0 parent.
+  The seeding step checked only for `ckpt.pt`, which the SB3 agents (SAC, TD3) never write, so on
+  every resume after a preemption it copied the parent's model, metadata and metrics back over the
+  run's own newer checkpoint. The replay buffer, which the parent no longer has, was kept.
+- *Affected:* the four BipedalWalker TD3 rung-1 trials (t0, t3, t7, t10) and the four
+  BipedalWalker SAC rung-1 trials. The TD3 trials were preempted 20 to 24 times each and completed
+  only once a single allocation covered the whole 200k-to-800k continuation. Their step counts are
+  correct, but each final run started from the rung-0 model with a replay buffer that still held
+  transitions from a discarded attempt of the same configuration. All LunarLander continuations
+  and the BipedalWalker continuous-PPO ones finished in one attempt and are unaffected.
+- *Consequence:* this touches only which configuration is selected. All candidates were affected
+  in the same way, and every main, robustness and retraining run trains from scratch and does not
+  use this path. The selections stand and are reported with this note.
+- *Fix:* seeding happens once per run, and a file the run has re-saved since is never overwritten
+  (regression test `test_continuation_seeds_once_and_keeps_newer_own_checkpoint`).
